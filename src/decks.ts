@@ -83,6 +83,7 @@ export function planDecks(lines: LineFeature[], raw: HeightField, hf: HeightFiel
     if (!isRoad(l.tags) || l.line.length < 2) { out.push(l); continue; }
     let line = l.line;
     for (let end = 0; end < 2; end++) {
+      if (line.length < 2) break; // kurze Straße: schon ganz zur Rampe geworden
       const k = nodes.find(line[0], false);
       const dy = k >= 0 && land[k] ? y[k] - hf.height(line[0][0], line[0][1]) : 0;
       if (dy > 0.25 && line.length > 1) {

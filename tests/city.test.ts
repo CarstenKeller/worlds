@@ -24,6 +24,12 @@ describe('Brücken', () => {
     expect(s.height(0, 0, 0)).toBe(0);
     expect(s.height(0, 20)).toBe(0);
   });
+  it('verkraftet eine kurze Straße, die ganz zur Rampe wird', () => {
+    const low = field((x) => (Math.abs(x) < 24 ? 0 : 8));
+    const p = planDecks([line([[-16, 0], [16, 0]], true), line([[16, 0], [20, 0]]), line([[-90, 0], [-16, 0]])], low, low);
+    expect(p.decks.filter((d) => !d.bridge).length).toBeGreaterThan(0);
+    expect(p.rest.every((l) => l.line.length > 1)).toBe(true);
+  });
   it('lässt Linien ohne Brücke unverändert', () => expect(plan.rest).toHaveLength(2));
 });
 
