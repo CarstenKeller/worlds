@@ -10,7 +10,9 @@ import { ImagerySource, loadImage, pool, tileUrl } from './sources';
 import {
   buildBarriers, buildBuildings, buildLines, buildRim, buildTrees, buildWater, carveWater, paintGround, placeTrees,
 } from './builders';
-import { Polygon, pointInPolygon, ringBounds, seedFrom } from './util';
+import { Near } from './near';
+import { createPace } from './pace';
+import { PolyIndex, Polygon, cellKey, pointInPolygon, ringBounds, seedFrom } from './util';
 
 export type ViewMode = 'fantasy' | 'real';
 
@@ -55,6 +57,8 @@ export interface World {
   radius: number;
   /** Pro Bild aufrufen: nachführen, was der Kamera folgt (Gras) */
   update(x: number, z: number): void;
+  /** Blick auf die ganze Insel: Kleinteile großer Welten ausblenden */
+  overview(): void;
   /** Bodentextur (Draufsicht) für die Minikarte; deckt [-half, half]² ab */
   groundCanvas: HTMLCanvasElement;
   half: number;
@@ -69,6 +73,7 @@ export interface LoadState {
   osmDone: boolean; // Overpass fertig (Erfolg oder aufgegeben)
   vt: 'loading' | 'ok' | 'error'; // OpenFreeMap-Vektorkacheln
   building: boolean;
+  built: number; // Anteil des Aufbaus, 0…1
 }
 export type Progress = (s: LoadState) => void;
 
@@ -79,7 +84,7 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   const seed = seedFrom(o.center.lat, o.center.lon);
 
   // Alle drei Quellen gleichzeitig laden; Fortschritt je Quelle melden
-  const st: LoadState = { elevation: [0, 1], imagery: [0, 1], osmHost: null, osmDone: false, vt: 'loading', building: false };
+  const st: LoadState = { elevation: [0, 1], imagery: [0, 1], osmHost: null, osmDone: false, vt: 'loading', building: false, built: 0 };
   const report = () => progress({ ...st });
   report();
   const elevP = loadElevation(frame, half, (d, t) => { st.elevation = [d, t]; report(); }, signal);
@@ -100,6 +105,8 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   gctx.globalCompositeOperation = 'source-over';
   st.building = true;
   report();
+  const pace = createPace((k) => { st.built = k; report(); }, signal);
+  const near = new Near(o.radius);
 
   await nextFrame();
   const group = new THREE.Group();
@@ -125,50 +132,61 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
 
   // Gebäude: Umrisse überspringen, wenn sie in building:part-Teile zerlegt sind
   const parts = osm.buildings.filter((b) => b.tags['building:part'] && !b.tags.building);
-  const partCenters = parts.map((p) => {
-    const b = ringBounds(p.poly.outer);
-    return [(b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2] as [number, number];
-  });
-  const buildingsToDraw = osm.buildings.filter(
-    (b) => !(b.tags.building && partCenters.some(([x, z]) => pointInPolygon(x, z, b.poly))) || b.tags['building:part'],
-  );
-  const b = buildBuildings(buildingsToDraw, hf, o.radius, seed, roofColorAt);
+  const CELL = 40, partCenters = new Map<number, [number, number][]>();
+  for (const p of parts) {
+    const b = ringBounds(p.poly.outer), x = (b.minX + b.maxX) / 2, z = (b.minZ + b.maxZ) / 2;
+    const k = cellKey(Math.floor(x / CELL), Math.floor(z / CELL)), l = partCenters.get(k);
+    if (l) l.push([x, z]); else partCenters.set(k, [[x, z]]);
+  }
+  const hasParts = (poly: Polygon) => {
+    const b = ringBounds(poly.outer);
+    for (let i = Math.floor(b.minX / CELL); i <= Math.floor(b.maxX / CELL); i++)
+      for (let j = Math.floor(b.minZ / CELL); j <= Math.floor(b.maxZ / CELL); j++)
+        if (partCenters.get(cellKey(i, j))?.some(([x, z]) => pointInPolygon(x, z, poly))) return true;
+    return false;
+  };
+  const buildingsToDraw = osm.buildings.filter((b) => b.tags['building:part'] || !hasParts(b.poly));
+  await pace.stage(0.02, 0.4);
+  const b = await buildBuildings(buildingsToDraw, hf, o.radius, seed, roofColorAt, pace);
   // Kollision: Gesamtumrisse (auch die zerlegten)
   const footprints = b.footprints;
+  const houses = new PolyIndex(footprints);
   const solid = (g: THREE.BufferGeometry, m: THREE.Material) => {
     const mesh = new THREE.Mesh(g, m);
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
+    return mesh;
   };
   // Ebenen (A-01): geschätzte Teile merken (Ansicht "Echt" färbt sie), Fantasie-Materialien merken
   const estMats: THREE.MeshLambertMaterial[] = [];
   const facadeTex = facadeTextures();
   const tiles = roofTexture();
-  const add = (g: THREE.BufferGeometry | null, est: boolean, tex?: THREE.Texture, glass?: [number, number, number, number]) => {
-    if (!g) return;
+  const add = (list: THREE.BufferGeometry[], est: boolean, tex?: THREE.Texture, glass?: [number, number, number, number]) => {
+    if (!list.length) return [];
     const m = mat(tex ? { map: tex } : {});
     if (est) estMats.push(m);
     if (tex) layeredMap(m, layers, glass); // Texturen gelten als Fantasie (A-01)
-    solid(g, m);
+    return list.map((g) => solid(g, m));
   };
   b.walls.forEach((w, i) => { add(w.known, false, facadeTex[i], FACADE_GLASS[i]); add(w.est, true, facadeTex[i], FACADE_GLASS[i]); });
   add(b.plainWalls.known, false);
   add(b.plainWalls.est, true);
-  add(b.plinths.known, false);
-  add(b.plinths.est, true);
+  for (const m of [...add(b.plinths.known, false), ...add(b.plinths.est, true)]) near.tile(m);
   add(b.roofs.known, false, tiles);
   add(b.roofs.est, true, tiles);
   add(b.flatRoofs.known, false);
   add(b.flatRoofs.est, true);
-  await nextFrame();
+  await pace.stage(0.4, 0.5);
 
-  const lines = buildLines(osm.lines, hf, o.radius);
-  if (lines.geometry) {
+  const lines = await buildLines(osm.lines, hf, o.radius, pace);
+  if (lines.geometry.length) {
     const roadMat = mat({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     addDetail(roadMat, detail, 0.6, 0.55, 50, false, layers);
-    const roads = new THREE.Mesh(lines.geometry, roadMat);
-    roads.receiveShadow = true;
-    group.add(roads);
+    for (const g of lines.geometry) {
+      const roads = new THREE.Mesh(g, roadMat);
+      roads.receiveShadow = true;
+      group.add(roads);
+    }
   }
   const water = buildWater(waters);
   if (water) {
@@ -176,13 +194,15 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
     addDetail(waterMat, detail, 0.05, 0, 1, false, layers); // Stärke 0: nur der Inselrand
     group.add(new THREE.Mesh(water, waterMat));
   }
-  const barriers = buildBarriers(osm.lines, hf, o.radius);
-  if (barriers) solid(barriers, mat());
-  await nextFrame();
+  await pace.stage(0.5, 0.55);
+  const barrierMat = mat();
+  for (const g of await buildBarriers(osm.lines, hf, o.radius, pace)) solid(g, barrierMat);
+  await pace.stage(0.55, 0.65);
 
-  const trees = placeTrees(osm, o.radius, lines.segments, footprints, seed);
+  const trees = await placeTrees(osm, o.radius, lines.segments, houses, seed, pace);
   for (const est of [false, true]) {
-    const tg = buildTrees(trees.filter((t) => !!t.est === est), hf, seed + (est ? 1 : 0));
+    const tg = buildTrees(trees.filter((t) => !!t.est === est), hf, seed + (est ? 1 : 0), o.radius, near);
+    await pace.tick(1);
     tg.traverse((o) => {
       o.castShadow = o.receiveShadow = true;
       const m = (o as THREE.Mesh).material as THREE.MeshLambertMaterial | undefined;
@@ -191,18 +211,23 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
     group.add(tg);
   }
   // Türen (Schätzung: es gibt sie, ihr Ort ist abgeleitet) – zur nächsten Straße hin
-  const dd = buildDoorsAndBins(b.entrances, lines.segments, hf, o.radius, seed, footprints);
+  await pace.stage(0.65, 0.85);
+  const dd = await buildDoorsAndBins(b.entrances, lines.segments, hf, o.radius, seed, houses, near, pace);
   group.add(dd.doors);
   dd.doors.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshLambertMaterial | undefined; if (m) estMats.push(m); });
   // Fantasie: Autos, Laternen, Mülltonnen
   const fantasyGroup = new THREE.Group();
   fantasyGroup.name = 'fantasy';
-  const cl = buildCarsAndLamps(osm.lines, osm.areas, footprints, hf, o.radius, seed, dd.drivewayCars);
+  await pace.stage(0.85, 1);
+  const cl = await buildCarsAndLamps(osm.lines, osm.areas, houses, hf, o.radius, seed, dd.drivewayCars, pace);
   fantasyGroup.add(cl.group, dd.bins, dd.yard);
   // Gras nahe der Kamera auf grünen Flächen (Luftbild bzw. Bodenfarbe)
-  const grass = new Grass(tex.canvas, half, hf, lines.segments, footprints, grassTexture());
+  const grass = new Grass(tex.canvas, half, hf, lines.segments, houses, grassTexture());
   fantasyGroup.add(grass.mesh);
   group.add(fantasyGroup);
+  for (const g of [dd.doors, dd.bins, cl.group]) near.instances(g);
+  near.update(null);
+  await pace.tick(1);
   const fantasyPosts = [...cl.posts, ...dd.binPosts];
   const baseColors = estMats.map((m) => m.color.clone());
   const ESTIMATE_TINT = new THREE.Color('#ff8a3d');
@@ -233,7 +258,8 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
     setMode,
     setNight: (k: number) => { layers.night.value = k; cl.bulbMat.emissiveIntensity = k * 1.6; },
     labelAt: createLabels(osm),
-    update: (x: number, z: number) => grass.update(x, z, o.radius),
+    update: (x: number, z: number) => { grass.update(x, z, o.radius); near.update([x, z]); },
+    overview: () => near.update(null),
     half,
     stats: {
       buildings: buildingsToDraw.length,
@@ -253,6 +279,7 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
     dispose() {
       group.traverse((obj) => {
         const m = obj as THREE.Mesh;
+        if ((obj as THREE.InstancedMesh).isInstancedMesh) (obj as THREE.InstancedMesh).dispose();
         m.geometry?.dispose();
         const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
         for (const mt of mats) {

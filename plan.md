@@ -96,6 +96,10 @@ Herkunft je Element: Daten / Schätzung / Fantasie.
 - Geprüft im Headless-Browser mit echten Höhen und Luftbildern, aber nachgebildeten OSM-Objekten
   (Overpass überlastet, OpenFreeMap dort gesperrt); **nicht** auf einem echten Handy
 - Stand davor: Commit `eddb98c`
+- [x] Große Welten (Meldung des Nutzers 2026-12-24: Wien 2000 m friert beim Bauen ein): Gebäudesuche über Rasterindex
+  statt über alle Umrisse, Aufbau in Häppchen mit Fortschritt und Abbruch, Zeichnen feldweise; ab 400 m Radius
+  Autos, Türen, Zäune und Sockel nur im Umkreis von 260 m, ferne Bäume vereinfacht. Gemessen mit nachgebildeter Stadt
+  (20 000 Gebäude, 2000 m): vorher nach 55 s nicht fertig, jetzt 2,8 s; bei 6-fach gedrosselter CPU 18 s
 
 ### Phase 2 – Mehr Nähe zur Wirklichkeit (offen)
 - [ ] Dachformen für beliebige Grundrisse, Dachform schätzen, wenn OSM nichts angibt

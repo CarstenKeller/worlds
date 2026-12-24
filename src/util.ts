@@ -115,3 +115,26 @@ export function parseMeters(v: string | undefined): number | undefined {
   const n = parseFloat(m[1].replace(',', '.'));
   return Number.isFinite(n) ? n : undefined;
 }
+
+/** Zahl als Schlüssel einer Rasterzelle (schneller als Text). */
+export const cellKey = (i: number, j: number) => (i + 32768) * 65536 + (j + 32768);
+
+/** Räumlicher Index über Umrisse: Welche liegen bei (x, z)? Ohne ihn wächst der Aufbau quadratisch mit der Weltgröße. */
+export class PolyIndex {
+  private map = new Map<number, Polygon[]>();
+  constructor(polys: Polygon[], private cell = 20) {
+    for (const p of polys) {
+      const b = ringBounds(p.outer);
+      for (let i = Math.floor(b.minX / cell); i <= Math.floor(b.maxX / cell); i++)
+        for (let j = Math.floor(b.minZ / cell); j <= Math.floor(b.maxZ / cell); j++) {
+          const k = cellKey(i, j), l = this.map.get(k);
+          if (l) l.push(p); else this.map.set(k, [p]);
+        }
+    }
+  }
+  /** Liegt der Punkt in einem Umriss? holes = false zählt Innenhöfe mit. */
+  hit(x: number, z: number, holes = true): boolean {
+    const l = this.map.get(cellKey(Math.floor(x / this.cell), Math.floor(z / this.cell)));
+    return !!l && l.some((p) => (holes ? pointInPolygon(x, z, p) : pointInRing(x, z, p.outer)));
+  }
+}

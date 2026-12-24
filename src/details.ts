@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { HeightField } from './terrain';
 import { AreaFeature, LineFeature } from './osm';
-import { MeshBuilder, RoadSeg, roadStyle } from './builders';
-import { Polygon, Pt, Ring, densify, pointInPolygon, pointInRing, rng, ringBounds } from './util';
+import { MeshBuilder, RoadSeg, Tiles, roadStyle, tileSize } from './builders';
+import { Near } from './near';
+import { NO_PACE, Pace } from './pace';
+import { PolyIndex, Pt, Ring, cellKey, densify, pointInPolygon, pointInRing, rng, ringBounds } from './util';
 import { addDetail, binTexture, detailTexture, doorTexture, fenceTexture } from './materials';
 
 // ---------------------------------------------------------------- Sonnenstand
@@ -40,25 +42,25 @@ export function sunDirection(azimuthDeg: number, elevationDeg: number): THREE.Ve
 
 class SegIndex {
   cell = 25;
-  map = new Map<string, RoadSeg[]>();
+  map = new Map<number, RoadSeg[]>();
   constructor(segs: RoadSeg[]) {
     for (const s of segs) {
       const x0 = Math.floor(Math.min(s.a[0], s.b[0]) / this.cell), x1 = Math.floor(Math.max(s.a[0], s.b[0]) / this.cell);
       const z0 = Math.floor(Math.min(s.a[1], s.b[1]) / this.cell), z1 = Math.floor(Math.max(s.a[1], s.b[1]) / this.cell);
       if ((x1 - x0 + 1) * (z1 - z0 + 1) > 400) continue;
       for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
-        const k = i + ',' + j;
-        (this.map.get(k) ?? this.map.set(k, []).get(k)!).push(s);
+        const k = cellKey(i, j), l = this.map.get(k);
+        if (l) l.push(s); else this.map.set(k, [s]);
       }
     }
   }
-  /** Nächster Punkt auf einem Weg (bis ~50 m), der die Bedingung erfüllt. */
-  nearest(x: number, z: number, ok: (s: RoadSeg) => boolean): { p: Pt; d: number; s: RoadSeg } | null {
+  /** Nächster Punkt auf einem Weg (bis reach × 25 m), der die Bedingung erfüllt. */
+  nearest(x: number, z: number, ok: (s: RoadSeg) => boolean, reach = 2): { p: Pt; d: number; s: RoadSeg } | null {
     const ci = Math.floor(x / this.cell), cj = Math.floor(z / this.cell);
     let best: { p: Pt; d: number; s: RoadSeg } | null = null;
-    for (let i = ci - 2; i <= ci + 2; i++)
-      for (let j = cj - 2; j <= cj + 2; j++)
-        for (const s of this.map.get(i + ',' + j) ?? []) {
+    for (let i = ci - reach; i <= ci + reach; i++)
+      for (let j = cj - reach; j <= cj + reach; j++)
+        for (const s of this.map.get(cellKey(i, j)) ?? []) {
           if (!ok(s)) continue;
           const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1];
           const L2 = dx * dx + dz * dz || 1;
@@ -77,8 +79,8 @@ const ACCESS = /^(residential|living_street|service|unclassified|tertiary|second
 
 export interface Entrance { ring: Ring; area: number; residential: boolean }
 
-export function buildDoorsAndBins(entrances: Entrance[], segs: RoadSeg[], hf: HeightField, radius: number, seed: number, footprints: Polygon[] = []) {
-  const yard = new YardBuilder(hf, footprints, seed);
+export async function buildDoorsAndBins(entrances: Entrance[], segs: RoadSeg[], hf: HeightField, radius: number, seed: number, houses: PolyIndex, near: Near, pace: Pace = NO_PACE) {
+  const yard = new YardBuilder(hf, houses, seed, tileSize(radius) > 1e5 ? 1e6 : 250, near);
   const rand = rng(seed ^ 0xd00);
   const idx = new SegIndex(segs.filter((s) => s.kind && ACCESS.test(s.kind)));
   const doors: THREE.Matrix4[] = [], doorColors: THREE.Color[] = [];
@@ -87,7 +89,10 @@ export function buildDoorsAndBins(entrances: Entrance[], segs: RoadSeg[], hf: He
   const DOOR = ['#4a3426', '#2f3438', '#f2f0ea', '#6b2f24', '#35503a', '#5a5f66'];
   const BIN = ['#3b3b3b', '#6b4a2b', '#2456a6', '#d9b81c']; // Rest, Bio, Papier, Gelb (übliche Farben in DE)
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+  let done = 0;
   for (const e of entrances) {
+    const wait = pace.tick(done++ / entrances.length);
+    if (wait) await wait;
     const r = e.ring;
     const bb = ringBounds(r);
     const cx = (bb.minX + bb.maxX) / 2, cz = (bb.minZ + bb.maxZ) / 2;
@@ -99,14 +104,14 @@ export function buildDoorsAndBins(entrances: Entrance[], segs: RoadSeg[], hf: He
       const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
       if (L < 2.5) continue;
       const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
-      const near = idx.nearest(mx, mz, () => true);
-      if (!near) continue;
+      const road = idx.nearest(mx, mz, () => true);
+      if (!road) continue;
       let nx = (b[1] - a[1]) / L, nz = -(b[0] - a[0]) / L;
       // Außennormale robust bestimmen: zeigt sie ins Gebäude, umdrehen
       if (pointInRing(mx + nx * 0.3, mz + nz * 0.3, r)) { nx = -nx; nz = -nz; }
-      const toRoad = (near.p[0] - mx) * nx + (near.p[1] - mz) * nz;
+      const toRoad = (road.p[0] - mx) * nx + (road.p[1] - mz) * nz;
       if (toRoad <= 0) continue;
-      if (!best || near.d < best.d) best = { i, d: near.d, road: near.p };
+      if (!best || road.d < best.d) best = { i, d: road.d, road: road.p };
     }
     if (!best || best.d > 60) continue;
     const a = r[best.i], b = r[(best.i + 1) % r.length];
@@ -188,19 +193,16 @@ function instanced(geo: THREE.BufferGeometry, mats: THREE.Matrix4[], cols: THREE
 
 const CAR_COLORS = ['#e9e9e6', '#e9e9e6', '#1c1c1e', '#1c1c1e', '#6e7175', '#a8abb0', '#a8abb0', '#24406e', '#7a1c1c', '#3d4a3a', '#c9c2b0'];
 
-export function buildCarsAndLamps(
-  lines: LineFeature[], areas: AreaFeature[], footprints: Polygon[], hf: HeightField, radius: number, seed: number,
-  extraCars: { x: number; z: number; yaw: number }[] = [],
+export async function buildCarsAndLamps(
+  lines: LineFeature[], areas: AreaFeature[], houses: PolyIndex, hf: HeightField, radius: number, seed: number,
+  extraCars: { x: number; z: number; yaw: number }[] = [], pace: Pace = NO_PACE,
 ) {
   const rand = rng(seed ^ 0xca5);
   const cars: THREE.Matrix4[] = [], carCols: THREE.Color[] = [];
   const lamps: THREE.Matrix4[] = [];
   const posts: { x: number; z: number; r: number }[] = [];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-  const inBuilding = (x: number, z: number) => footprints.some((p) => {
-    const b = ringBounds(p.outer);
-    return x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ && pointInRing(x, z, p.outer);
-  });
+  const inBuilding = (x: number, z: number) => houses.hit(x, z, false);
   const r2 = (radius - 3) ** 2;
   const place = (x: number, z: number, yaw: number) => {
     if (x * x + z * z > r2 || inBuilding(x, z)) return;
@@ -211,7 +213,10 @@ export function buildCarsAndLamps(
     const fx = Math.sin(yaw), fz = Math.cos(yaw);
     posts.push({ x: x + fx * 1.2, z: z + fz * 1.2, r: 1.25 }, { x: x - fx * 1.2, z: z - fz * 1.2, r: 1.25 });
   };
+  let done = 0;
   for (const l of lines) {
+    const wait = pace.tick(done++ / lines.length);
+    if (wait) await wait;
     const hw = l.tags.highway;
     if (!hw) continue;
     const st = roadStyle(l.tags);
@@ -320,21 +325,19 @@ export function buildCarsAndLamps(
 // ---------------------------------------------------------------- Vorgärten (Fantasie)
 
 class YardBuilder {
-  paving = new MeshBuilder(); // Wege, Einfahrten
-  hedge = new MeshBuilder();
-  wall = new MeshBuilder();
-  fence = new MeshBuilder(); // Lattenzaun (Textur mit Alpha)
+  private paving: Tiles; // Wege, Einfahrten
+  private hedge: Tiles;
+  private wall: Tiles;
+  private fence: Tiles; // Lattenzaun (Textur mit Alpha)
   posts: { x: number; z: number; r: number }[] = [];
   cars: { x: number; z: number; yaw: number }[] = [];
   private rand: () => number;
-  constructor(private hf: HeightField, private footprints: Polygon[], seed: number) {
+  constructor(private hf: HeightField, private houses: PolyIndex, seed: number, size: number, private near: Near) {
+    [this.paving, this.hedge, this.wall, this.fence] = [0, 1, 2, 3].map(() => new Tiles(size));
     this.rand = rng(seed ^ 0x9a7d);
   }
   private inBuilding(x: number, z: number) {
-    return this.footprints.some((p) => {
-      const b = ringBounds(p.outer);
-      return x >= b.minX - 0.3 && x <= b.maxX + 0.3 && z >= b.minZ - 0.3 && z <= b.maxZ + 0.3 && pointInRing(x, z, p.outer);
-    });
+    return this.houses.hit(x, z, false);
   }
   /** Flaches Band auf dem Gelände von p nach q. */
   private strip(p: Pt, q: Pt, w: number, col: THREE.Color) {
@@ -347,10 +350,11 @@ class YardBuilder {
       const x = p[0] + ux * L * t + nx * s, z = p[1] + uz * L * t + nz * s;
       return new THREE.Vector3(x, this.hf.height(x, z) + 0.07, z);
     };
+    const mb = this.paving.at(p[0], p[1]);
     for (let i = 0; i < n; i++) {
       const a = at(i / n, -1), b = at(i / n, 1), c = at((i + 1) / n, 1), d = at((i + 1) / n, -1);
-      this.paving.tri(a, b, c, col, up);
-      this.paving.tri(a, c, d, col, up);
+      mb.tri(a, b, c, col, up);
+      mb.tri(a, c, d, col, up);
     }
   }
   add(doorX: number, doorZ: number, roadPt: Pt, roadHalf: number, tx: number, tz: number, lo: number, hi: number, idx: SegIndex) {
@@ -390,10 +394,10 @@ class YardBuilder {
       if (gap2 && m > gap2[0] && m < gap2[1]) continue;
       const x0 = edge[0] + tx * a, z0 = edge[1] + tz * a, x1 = edge[0] + tx * (a + step), z1 = edge[1] + tz * (a + step);
       if (this.inBuilding((x0 + x1) / 2, (z0 + z1) / 2)) continue;
-      const near = idx.nearest((x0 + x1) / 2, (z0 + z1) / 2, () => true);
-      if (near && near.d < near.s.half + 0.8) continue; // nicht auf Wege
-      if (kind === 'hedge') this.box(this.hedge, x0, z0, x1, z1, 0.7, 1.1 + r() * 0.15, hedgeCol);
-      else if (kind === 'wall') this.box(this.wall, x0, z0, x1, z1, 0.25, 0.6, wallCol);
+      const road = idx.nearest((x0 + x1) / 2, (z0 + z1) / 2, () => true, 1);
+      if (road && road.d < road.s.half + 0.8) continue; // nicht auf Wege
+      if (kind === 'hedge') this.box(this.hedge.at(x0, z0), x0, z0, x1, z1, 0.7, 1.1 + r() * 0.15, hedgeCol);
+      else if (kind === 'wall') this.box(this.wall.at(x0, z0), x0, z0, x1, z1, 0.25, 0.6, wallCol);
       else this.panel(x0, z0, x1, z1, a, 1.0);
       if (kind !== 'fence' || Math.round(a / step) % 2 === 0) this.posts.push({ x: (x0 + x1) / 2, z: (z0 + z1) / 2, r: 0.35 });
     }
@@ -413,16 +417,18 @@ class YardBuilder {
     const L = Math.hypot(x1 - x0, z1 - z0);
     const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
     const col = new THREE.Color('#ffffff');
-    this.fence.quad(V(x0, g0, z0), V(x1, g1, z1), V(x1, g1 + h, z1), V(x0, g0 + h, z0), col, [[u0, 0], [u0 + L, 0], [u0 + L, 1], [u0, 1]]);
+    this.fence.at(x0, z0).quad(V(x0, g0, z0), V(x1, g1, z1), V(x1, g1 + h, z1), V(x0, g0 + h, z0), col, [[u0, 0], [u0 + L, 0], [u0 + L, 1], [u0, 1]]);
   }
   build() {
     const g = new THREE.Group();
-    const add = (mb: MeshBuilder, m: THREE.Material, cast = true) => {
-      if (mb.empty) return;
-      const mesh = new THREE.Mesh(mb.build(), m);
-      mesh.castShadow = cast;
-      mesh.receiveShadow = true;
-      g.add(mesh);
+    const add = (tiles: Tiles, m: THREE.Material, cast = true) => {
+      for (const geo of tiles.build()) {
+        const mesh = new THREE.Mesh(geo, m);
+        mesh.castShadow = cast;
+        mesh.receiveShadow = true;
+        this.near.tile(mesh);
+        g.add(mesh);
+      }
     };
     add(this.paving, new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), false);
     // Blattwerk bzw. Stein als feine Struktur (Rauschen in Weltkoordinaten)
@@ -447,11 +453,10 @@ export class Grass {
   private data: Uint8ClampedArray;
   private n: number;
   private s: number;
-  private fp = new Map<string, Polygon[]>();
   private idx: SegIndex;
   static readonly RANGE = 28;
   static readonly STEP = 0.5;
-  constructor(ground: HTMLCanvasElement, private half: number, private hf: HeightField, segs: RoadSeg[], footprints: Polygon[], tex: THREE.Texture) {
+  constructor(ground: HTMLCanvasElement, private half: number, private hf: HeightField, segs: RoadSeg[], private houses: PolyIndex, tex: THREE.Texture) {
     this.n = Math.min(1024, ground.width);
     const c = document.createElement('canvas');
     c.width = c.height = this.n;
@@ -460,14 +465,6 @@ export class Grass {
     this.data = g.getImageData(0, 0, this.n, this.n).data;
     this.s = this.n / (2 * half);
     this.idx = new SegIndex(segs);
-    for (const p of footprints) {
-      const b = ringBounds(p.outer);
-      for (let i = Math.floor(b.minX / 10); i <= Math.floor(b.maxX / 10); i++)
-        for (let j = Math.floor(b.minZ / 10); j <= Math.floor(b.maxZ / 10); j++) {
-          const k = i + ',' + j;
-          (this.fp.get(k) ?? this.fp.set(k, []).get(k)!).push(p);
-        }
-    }
     // Büschel: zwei gekreuzte Flächen 0,6 × 0,32 m
     const q1 = new THREE.PlaneGeometry(0.6, 0.32).translate(0, 0.16, 0);
     const q2 = q1.clone().rotateY(Math.PI / 2);
@@ -488,8 +485,8 @@ export class Grass {
     return g > 45 ? Math.max(0, Math.min(1, v * 6)) : 0;
   }
   private blocked(x: number, z: number) {
-    for (const p of this.fp.get(Math.floor(x / 10) + ',' + Math.floor(z / 10)) ?? []) if (pointInPolygon(x, z, p)) return true;
-    const near = this.idx.nearest(x, z, (s) => s.kind !== 'water');
+    if (this.houses.hit(x, z)) return true;
+    const near = this.idx.nearest(x, z, (s) => s.kind !== 'water', 1);
     return !!near && near.d < near.s.half + 0.4;
   }
   /** Gras um (x, z) neu verteilen, wenn man sich weit genug bewegt hat. */

@@ -179,6 +179,7 @@ export class Stage {
     if (!this.world) { r.clear(); return; }
     this.place(w);
     if (w > 0.3) this.world.update(this.me.x, this.me.z);
+    else this.world.overview();
     if (x <= 0 || x >= this.W) return this.pass(x >= this.W, 0, this.W, this.shadows(w, x > 0 ? 'real' : 'fantasy'));
     // Beide Ansichten in einem Bild; jede braucht ihre eigenen Schatten (erfundene Autos werfen links keinen)
     this.shadows(w, 'both' + x);

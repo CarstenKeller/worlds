@@ -1,28 +1,46 @@
 import * as THREE from 'three';
 import { HeightField } from './terrain';
 import { AreaFeature, LineFeature, OsmData } from './osm';
-import { Polygon, Pt, Ring, densify, parseMeters, pointInPolygon, pointInRing, rng, ringBounds, signedArea } from './util';
+import { NO_PACE, Pace } from './pace';
+import { Near, SMALL_WORLD } from './near';
+import { PolyIndex, Polygon, Pt, Ring, cellKey, densify, parseMeters, pointInPolygon, pointInRing, rng, ringBounds, signedArea } from './util';
 
-/** Sammelt Dreiecke mit Normalen und Farben zu einer einzigen Geometrie (ein Draw-Call). */
+/** Sammelt Dreiecke mit Normalen und Farben zu einer einzigen Geometrie (ein Draw-Call). Wachsende, kompakte Puffer. */
 export class MeshBuilder {
-  pos: number[] = [];
-  nor: number[] = [];
-  col: number[] = [];
-  uv: number[] = [];
+  private n = 0; // Eckpunkte
+  private pos = new Float32Array(0);
+  private nor = new Int8Array(0);
+  private col = new Uint16Array(0);
+  private uv = new Float32Array(0);
+  private grow() {
+    const cap = Math.max(384, Math.ceil((this.pos.length / 3) * 1.7));
+    const g = <T extends Float32Array | Int8Array | Uint16Array>(a: T, b: T) => { b.set(a); return b; };
+    this.pos = g(this.pos, new Float32Array(cap * 3));
+    this.nor = g(this.nor, new Int8Array(cap * 4));
+    this.col = g(this.col, new Uint16Array(cap * 4));
+    this.uv = g(this.uv, new Float32Array(cap * 2));
+  }
+  private put(v: THREE.Vector3, nx: number, ny: number, nz: number, c: THREE.Color, t?: [number, number]) {
+    const i = this.n++;
+    this.pos[i * 3] = v.x; this.pos[i * 3 + 1] = v.y; this.pos[i * 3 + 2] = v.z;
+    this.nor[i * 4] = Math.round(nx * 127); this.nor[i * 4 + 1] = Math.round(ny * 127); this.nor[i * 4 + 2] = Math.round(nz * 127);
+    const u = (k: number) => Math.round(Math.min(1, Math.max(0, k)) * 65535);
+    this.col[i * 4] = u(c.r); this.col[i * 4 + 1] = u(c.g); this.col[i * 4 + 2] = u(c.b); this.col[i * 4 + 3] = 65535;
+    if (t) { this.uv[i * 2] = t[0]; this.uv[i * 2 + 1] = t[1]; }
+  }
   tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, color: THREE.Color, n?: THREE.Vector3, uvs?: [number, number][]) {
-    const geo = new THREE.Vector3().subVectors(c, b).cross(new THREE.Vector3().subVectors(a, b)).normalize();
-    const nn = n ?? geo;
+    if ((this.n + 3) * 3 > this.pos.length) this.grow();
+    const ux = c.x - b.x, uy = c.y - b.y, uz = c.z - b.z, vx = a.x - b.x, vy = a.y - b.y, vz = a.z - b.z;
+    let x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    const L = Math.hypot(x, y, z) || 1;
+    x /= L; y /= L; z /= L;
     // Umlaufsinn an die gewünschte Normale anpassen: sonst gilt die Fläche als Rückseite
     // und three.js dreht die Normale bei DoubleSide um (Fläche wirkt dunkel).
-    const swap = !!n && geo.dot(n) < 0;
-    const verts = swap ? [a, c, b] : [a, b, c];
-    const tuv = uvs ? (swap ? [uvs[0], uvs[2], uvs[1]] : uvs) : null;
-    verts.forEach((v, i) => {
-      this.pos.push(v.x, v.y, v.z);
-      this.nor.push(nn.x, nn.y, nn.z);
-      this.col.push(color.r, color.g, color.b);
-      this.uv.push(tuv ? tuv[i][0] : 0, tuv ? tuv[i][1] : 0);
-    });
+    const swap = !!n && x * n.x + y * n.y + z * n.z < 0;
+    if (n) { x = n.x; y = n.y; z = n.z; }
+    this.put(a, x, y, z, color, uvs?.[0]);
+    if (swap) { this.put(c, x, y, z, color, uvs?.[2]); this.put(b, x, y, z, color, uvs?.[1]); }
+    else { this.put(b, x, y, z, color, uvs?.[1]); this.put(c, x, y, z, color, uvs?.[2]); }
   }
   /** Viereck a-b-c-d (gegen den Uhrzeigersinn von außen gesehen). */
   quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, color: THREE.Color, uvs?: [number, number][]) {
@@ -30,18 +48,40 @@ export class MeshBuilder {
     this.tri(a, c, d, color, undefined, uvs && [uvs[0], uvs[2], uvs[3]]);
   }
   get empty() {
-    return this.pos.length === 0;
+    return this.n === 0;
   }
+  /** Fertige Geometrie; der Sammler ist danach leer. */
   build(): THREE.BufferGeometry {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    const g = new THREE.BufferGeometry(), n = this.n;
+    g.setAttribute('position', new THREE.BufferAttribute(this.pos.slice(0, n * 3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(this.nor.slice(0, n * 4), 4, true));
+    g.setAttribute('color', new THREE.BufferAttribute(this.col.slice(0, n * 4), 4, true));
+    g.setAttribute('uv', new THREE.BufferAttribute(this.uv.slice(0, n * 2), 2));
     g.computeBoundingSphere();
+    this.n = 0;
+    this.pos = this.uv = new Float32Array(0);
+    this.nor = new Int8Array(0);
+    this.col = new Uint16Array(0);
     return g;
   }
 }
+
+/** Ein Sammler je Feld der Welt, damit nur gezeichnet wird, was im Blick liegt. */
+export class Tiles {
+  private map = new Map<number, MeshBuilder>();
+  constructor(private size: number) {}
+  at(x: number, z: number): MeshBuilder {
+    const k = cellKey(Math.floor(x / this.size + 0.5), Math.floor(z / this.size + 0.5));
+    let m = this.map.get(k);
+    if (!m) this.map.set(k, (m = new MeshBuilder()));
+    return m;
+  }
+  build(): THREE.BufferGeometry[] {
+    return [...this.map.values()].filter((m) => !m.empty).map((m) => m.build());
+  }
+}
+/** Feldgröße: kleine Welten am Stück */
+export const tileSize = (radius: number) => (radius <= SMALL_WORLD ? 1e6 : Math.max(400, radius / 3));
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -153,9 +193,10 @@ export function guessRoof(tags: Record<string, string>, ring: Ring, height: numb
 /** Dachfarbe aus dem Luftbild ablesen (leicht aufgehellt, Sättigung begrenzt). */
 export type ColorSampler = (x: number, z: number) => THREE.Color | null;
 
-export function buildBuildings(list: AreaFeature[], hf: HeightField, radius: number, seed: number, roofColorAt?: ColorSampler) {
+export async function buildBuildings(list: AreaFeature[], hf: HeightField, radius: number, seed: number, roofColorAt?: ColorSampler, pace: Pace = NO_PACE) {
   // Herkunft (A-01): "known" = Angabe aus den Daten, "est" = geschätzt
-  const mk = () => ({ known: new MeshBuilder(), est: new MeshBuilder() });
+  const size = tileSize(radius);
+  const mk = () => ({ known: new Tiles(size), est: new Tiles(size) });
   const facadesV = [mk(), mk(), mk()]; // Wände mit Fensterraster – drei Fassadentypen (Textur)
   const plainB = mk(); // Wände ohne Fenster
   const plinthB = mk(); // Sockel
@@ -166,7 +207,10 @@ export function buildBuildings(list: AreaFeature[], hf: HeightField, radius: num
   /** Gebäude mit Fassade (Wohn-/Nutzbau) für Türen und Mülltonnen */
   const entrances: { ring: Ring; area: number; residential: boolean }[] = [];
   const up = V(0, 1, 0);
-  for (const f of list) {
+  for (let fi = 0; fi < list.length; fi++) {
+    const p = pace.tick(fi / list.length);
+    if (p) await p;
+    const f = list[fi];
     const { outer } = f.poly;
     const bb = ringBounds(outer);
     const cx = (bb.minX + bb.maxX) / 2, cz = (bb.minZ + bb.maxZ) / 2;
@@ -216,15 +260,15 @@ export function buildBuildings(list: AreaFeature[], hf: HeightField, radius: num
     const roofKnown = !!f.tags['roof:shape'] || isRoofOnly;
     const plainB_ = plainBuilding(f.tags, height);
     const kk = heightKnown ? 'known' : 'est';
-    const walls = (plainB_ ? plainB : facadesV[variant])[kk];
-    const plinth = plinthB[kk];
+    const walls = (plainB_ ? plainB : facadesV[variant])[kk].at(cx, cz);
+    const plinth = plinthB[kk].at(cx, cz);
     const plinthCol = new THREE.Color(variant === 2 ? '#7a6f66' : '#8a8580').multiplyScalar(0.85 + rand() * 0.3);
     const areaM2 = Math.abs(signedArea(outerR));
     if (!plainB_ && areaM2 > 25 && f.tags['building:part'] === undefined)
       entrances.push({ ring: outerR, area: areaM2, residential: !/^(industrial|warehouse|commercial|retail|office|church|school|hospital|train_station)$/.test(f.tags.building ?? '') });
     const rk = roofKnown && heightKnown ? 'known' : 'est';
-    const roofs = roofsB[rk];
-    const flats = flatB[rk];
+    const roofs = roofsB[rk].at(cx, cz);
+    const flats = flatB[rk].at(cx, cz);
     const ground = gMin; // Fensterraster beginnt am tiefsten Geländepunkt
 
     const wallRing = (ring: Ring, top: number) => {
@@ -269,8 +313,7 @@ export function buildBuildings(list: AreaFeature[], hf: HeightField, radius: num
       flatRoof(flats, outerR, holes, eave, roofCol, up);
     }
   }
-  const g = (m: MeshBuilder) => (m.empty ? null : m.build());
-  const pair = (p: { known: MeshBuilder; est: MeshBuilder }) => ({ known: g(p.known), est: g(p.est) });
+  const pair = (p: { known: Tiles; est: Tiles }) => ({ known: p.known.build(), est: p.est.build() });
   return {
     walls: facadesV.map(pair), plainWalls: pair(plainB), plinths: pair(plinthB), roofs: pair(roofsB), flatRoofs: pair(flatB),
     footprints, entrances,
@@ -385,7 +428,7 @@ export function roadStyle(t: Record<string, string>): LineStyle | null {
 }
 
 /** Band entlang einer Linie, an das Gelände angeschmiegt. */
-function ribbon(mb: MeshBuilder, line: Pt[], hf: HeightField, width: number, lift: number, color: THREE.Color, radius: number) {
+function ribbon(tiles: Tiles, line: Pt[], hf: HeightField, width: number, lift: number, color: THREE.Color, radius: number) {
   const pts = densify(line, Math.max(1.5, hf.step * 0.75));
   const half = width / 2;
   const left: THREE.Vector3[] = [], right: THREE.Vector3[] = [];
@@ -407,31 +450,35 @@ function ribbon(mb: MeshBuilder, line: Pt[], hf: HeightField, width: number, lif
     if (m[0] * m[0] + m[1] * m[1] > r2) continue;
     const a = left[i], b = left[i + 1], c = right[i + 1], d = right[i];
     // Normale nach oben (genügt für flache Bänder, vermeidet Flackern bei Rückseiten)
+    const mb = tiles.at(m[0], m[1]);
     mb.tri(a, d, c, color, up);
     mb.tri(a, c, b, color, up);
   }
 }
 
-export function buildLines(lines: LineFeature[], hf: HeightField, radius: number) {
-  const mb = new MeshBuilder();
+export async function buildLines(lines: LineFeature[], hf: HeightField, radius: number, pace: Pace = NO_PACE) {
+  const tiles = new Tiles(tileSize(radius));
   // Breite zuerst, damit schmale Wege bei gleichem Abstand nicht verdeckt werden (lift regelt den Rest)
   const items = lines
     .map((l) => ({ l, s: roadStyle(l.tags) }))
     .filter((x): x is { l: LineFeature; s: LineStyle } => !!x.s)
     .sort((a, b) => b.s.width - a.s.width);
   const segs: RoadSeg[] = [];
+  let done = 0;
   for (const { l, s } of items) {
-    ribbon(mb, l.line, hf, s.width, s.lift, new THREE.Color(s.color), radius);
+    const p = pace.tick(done++ / items.length);
+    if (p) await p;
+    ribbon(tiles, l.line, hf, s.width, s.lift, new THREE.Color(s.color), radius);
     if (l.tags.highway || l.tags.railway || l.tags.waterway)
       for (let i = 0; i < l.line.length - 1; i++) segs.push({ a: l.line[i], b: l.line[i + 1], half: s.width / 2, kind: l.tags.highway ?? (l.tags.railway ? 'rail' : 'water') });
   }
-  return { geometry: mb.empty ? null : mb.build(), segments: segs };
+  return { geometry: tiles.build(), segments: segs };
 }
 
 // ---------------------------------------------------------------- Barrieren (Hecke, Mauer, Zaun)
 
-export function buildBarriers(lines: LineFeature[], hf: HeightField, radius: number) {
-  const mb = new MeshBuilder();
+export async function buildBarriers(lines: LineFeature[], hf: HeightField, radius: number, pace: Pace = NO_PACE) {
+  const tiles = new Tiles(tileSize(radius));
   const styles: Record<string, { h: number; w: number; c: string }> = {
     hedge: { h: 1.6, w: 0.9, c: '#3d5e2c' },
     wall: { h: 1.8, w: 0.3, c: '#a8a39a' },
@@ -440,9 +487,13 @@ export function buildBarriers(lines: LineFeature[], hf: HeightField, radius: num
     fence: { h: 1.2, w: 0.06, c: '#7a6a55' },
   };
   const r2 = radius * radius;
+  let done = 0;
   for (const l of lines) {
+    done++;
     const st = styles[l.tags.barrier ?? ''];
     if (!st) continue;
+    const p = pace.tick(done / lines.length);
+    if (p) await p;
     const h = parseMeters(l.tags.height) ?? st.h;
     const col = new THREE.Color(st.c);
     const pts = densify(l.line, 3);
@@ -452,6 +503,7 @@ export function buildBarriers(lines: LineFeature[], hf: HeightField, radius: num
       let dx = x1 - x0, dz = z1 - z0;
       const L = Math.hypot(dx, dz) || 1;
       dx /= L; dz /= L;
+      const mb = tiles.at(x0, z0);
       const nx = -dz * st.w / 2, nz = dx * st.w / 2;
       const g0 = hf.height(x0, z0), g1 = hf.height(x1, z1);
       const a = V(x0 + nx, g0 - 0.3, z0 + nz), b = V(x1 + nx, g1 - 0.3, z1 + nz);
@@ -464,7 +516,7 @@ export function buildBarriers(lines: LineFeature[], hf: HeightField, radius: num
       mb.quad(d, a, at, dt, col);
     }
   }
-  return mb.empty ? null : mb.build();
+  return tiles.build();
 }
 
 // ---------------------------------------------------------------- Flächen: Wasser + Bodenbemalung
@@ -575,20 +627,20 @@ export interface RoadSeg { a: Pt; b: Pt; half: number; /** highway/railway/water
 
 class SegGrid {
   cell = 12;
-  map = new Map<string, RoadSeg[]>();
+  map = new Map<number, RoadSeg[]>();
   add(s: RoadSeg) {
     const x0 = Math.floor((Math.min(s.a[0], s.b[0]) - s.half) / this.cell), x1 = Math.floor((Math.max(s.a[0], s.b[0]) + s.half) / this.cell);
     const z0 = Math.floor((Math.min(s.a[1], s.b[1]) - s.half) / this.cell), z1 = Math.floor((Math.max(s.a[1], s.b[1]) + s.half) / this.cell);
     if ((x1 - x0) * (z1 - z0) > 400) return;
     for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
-      const k = i + ',' + j;
+      const k = cellKey(i, j);
       let l = this.map.get(k);
       if (!l) this.map.set(k, (l = []));
       l.push(s);
     }
   }
   near(x: number, z: number, margin: number): boolean {
-    const l = this.map.get(Math.floor(x / this.cell) + ',' + Math.floor(z / this.cell));
+    const l = this.map.get(cellKey(Math.floor(x / this.cell), Math.floor(z / this.cell)));
     if (!l) return false;
     for (const s of l) {
       const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1];
@@ -603,22 +655,12 @@ class SegGrid {
 
 export interface TreeInstance { x: number; z: number; h: number; conifer: boolean; bush?: boolean; /** Standort geschätzt (A-01) */ est?: boolean }
 
-export function placeTrees(osm: OsmData, radius: number, segments: RoadSeg[], footprints: Polygon[], seed: number, maxTrees = 25000): TreeInstance[] {
+export async function placeTrees(osm: OsmData, radius: number, segments: RoadSeg[], houses: PolyIndex, seed: number, pace: Pace = NO_PACE, maxTrees = 25000): Promise<TreeInstance[]> {
   const rand = rng(seed ^ 0x7ee5);
   const grid = new SegGrid();
   for (const s of segments) grid.add(s);
-  const fpGrid = new Map<string, Polygon[]>();
-  for (const p of footprints) {
-    const b = ringBounds(p.outer);
-    for (let i = Math.floor(b.minX / 20); i <= Math.floor(b.maxX / 20); i++)
-      for (let j = Math.floor(b.minZ / 20); j <= Math.floor(b.maxZ / 20); j++) {
-        const k = i + ',' + j;
-        (fpGrid.get(k) ?? fpGrid.set(k, []).get(k)!).push(p);
-      }
-  }
-  const inBuilding = (x: number, z: number) => (fpGrid.get(Math.floor(x / 20) + ',' + Math.floor(z / 20)) ?? []).some((p) => pointInPolygon(x, z, p));
   const r2 = radius * radius;
-  const ok = (x: number, z: number) => x * x + z * z <= r2 && !grid.near(x, z, 0.8) && !inBuilding(x, z);
+  const ok = (x: number, z: number) => x * x + z * z <= r2 && !grid.near(x, z, 0.8) && !houses.hit(x, z);
   const trees: TreeInstance[] = [];
   const kind = (t: Record<string, string>) =>
     t.leaf_type === 'needleleaved' ? true : t.leaf_type === 'broadleaved' ? false : rand() < 0.5; // Annahme: ohne Angabe Mischwald
@@ -646,7 +688,9 @@ export function placeTrees(osm: OsmData, radius: number, segments: RoadSeg[], fo
     const b = ringBounds(j.f.poly.outer);
     const sp = j.spacing * scale;
     const x0 = Math.max(b.minX, -radius), x1 = Math.min(b.maxX, radius), z0 = Math.max(b.minZ, -radius), z1 = Math.min(b.maxZ, radius);
-    for (let z = z0; z < z1; z += sp)
+    for (let z = z0; z < z1; z += sp) {
+      const p = pace.tick(jobs.indexOf(j) / jobs.length);
+      if (p) await p;
       for (let x = x0; x < x1; x += sp) {
         // Raster mit Zufallsversatz (Wald) bzw. fast regelmäßig (Obstwiese)
         const jit = j.orchard ? 0.1 : 0.9;
@@ -659,6 +703,7 @@ export function placeTrees(osm: OsmData, radius: number, segments: RoadSeg[], fo
           trees.push({ x: px, z: pz, h: conifer ? 15 + rand() * 15 : 12 + rand() * 14, conifer, est: true });
         }
       }
+    }
   }
   // Baumreihen
   for (const l of osm.lines) {
@@ -674,25 +719,43 @@ export function placeTrees(osm: OsmData, radius: number, segments: RoadSeg[], fo
   return trees.slice(0, maxTrees);
 }
 
-export function buildTrees(trees: TreeInstance[], hf: HeightField, seed: number): THREE.Object3D {
+/** Bäume feldweise, damit nur gezeichnet wird, was im Blick liegt; ferne Kronen großer Welten vereinfacht und ohne Stamm. */
+export function buildTrees(trees: TreeInstance[], hf: HeightField, seed: number, radius: number, near: Near): THREE.Object3D {
+  const size = radius <= SMALL_WORLD ? 1e6 : 250;
+  const fields = new Map<number, TreeInstance[]>();
+  for (const t of trees) {
+    const k = cellKey(Math.floor(t.x / size + 0.5), Math.floor(t.z / size + 0.5)), l = fields.get(k);
+    if (l) l.push(t); else fields.set(k, [t]);
+  }
+  const shape = {
+    trunk: new THREE.CylinderGeometry(0.12, 0.2, 1, 5).translate(0, 0.5, 0),
+    cone: new THREE.ConeGeometry(0.5, 1, 7).translate(0, 0.5, 0),
+    blob: new THREE.IcosahedronGeometry(0.5, 1).translate(0, 0.5, 0),
+    farBlob: new THREE.IcosahedronGeometry(0.5, 0).translate(0, 0.5, 0),
+    trunkMat: new THREE.MeshLambertMaterial({ color: '#5a4030' }),
+    crownMat: new THREE.MeshLambertMaterial({ color: '#ffffff' }), // Farbe je Instanz
+  };
+  const all = new THREE.Group();
+  let i = 0;
+  for (const l of fields.values()) all.add(treeField(l, hf, seed + i++, shape, near));
+  return all;
+}
+
+type TreeShape = Record<'trunk' | 'cone' | 'blob' | 'farBlob', THREE.BufferGeometry> & Record<'trunkMat' | 'crownMat', THREE.Material>;
+function treeField(trees: TreeInstance[], hf: HeightField, seed: number, shape: TreeShape, near: Near): THREE.Object3D {
   const group = new THREE.Group();
   const rand = rng(seed ^ 0x51ab);
-  const trunkGeo = new THREE.CylinderGeometry(0.12, 0.2, 1, 5).translate(0, 0.5, 0);
-  const coneGeo = new THREE.ConeGeometry(0.5, 1, 7).translate(0, 0.5, 0);
-  const blobGeo = new THREE.IcosahedronGeometry(0.5, 1).translate(0, 0.5, 0);
-  const trunkMat = new THREE.MeshLambertMaterial({ color: '#5a4030' });
-  const crownMat = new THREE.MeshLambertMaterial({ color: '#ffffff' }); // Farbe je Instanz
   const conifers = trees.filter((t) => t.conifer);
   const leafy = trees.filter((t) => !t.conifer);
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
-  const cones = new THREE.InstancedMesh(coneGeo, crownMat, Math.max(conifers.length, 1));
-  const blobs = new THREE.InstancedMesh(blobGeo, crownMat, Math.max(leafy.length, 1));
+  const trunks = new THREE.InstancedMesh(shape.trunk, shape.trunkMat, trees.length);
+  const cones = new THREE.InstancedMesh(shape.cone, shape.crownMat, Math.max(conifers.length, 1));
+  const blobs = new THREE.InstancedMesh(shape.blob, shape.crownMat, Math.max(leafy.length, 1));
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
-  const c = new THREE.Color();
+  const c = new THREE.Color(), up = V(0, 1, 0);
   let ti = 0, ci = 0, bi = 0;
   for (const t of trees) {
     const g = hf.height(t.x, t.z);
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * Math.PI * 2);
+    q.setFromAxisAngle(up, rand() * Math.PI * 2);
     if (t.bush) {
       p.set(t.x, g - 0.2, t.z);
       s.set(t.h * 1.3, t.h, t.h * 1.3);
@@ -728,5 +791,7 @@ export function buildTrees(trees: TreeInstance[], hf: HeightField, seed: number)
     im.castShadow = false;
     if (im.count > 0) group.add(im);
   }
+  const s0 = (bi ? blobs : ci ? cones : trunks).boundingSphere;
+  if (s0) near.swap(s0, (close) => { trunks.visible = close; blobs.geometry = close ? shape.blob : shape.farBlob; });
   return group;
 }

@@ -255,8 +255,8 @@ function showValue(s: string, x = at[0], y = at[1] - 48) {
 function showLoad(s: LoadState, t0: number) {
   const sec = Math.round((performance.now() - t0) / 1000);
   const osm = `${t.osmLabel} ${s.vt === 'loading' || s.osmDone ? t.state[s.vt] : t.osmWaiting(s.osmHost ?? 'Overpass')}`;
-  write($('load').firstElementChild!, s.building ? t.stepBuild : [`${t.stepElevation} ${s.elevation.join('/')}`, `${t.stepImagery} ${s.imagery.join('/')}`, osm, `${sec} s`].join('\n'));
-  const k = s.building ? 1 : (s.elevation[0] / s.elevation[1] + s.imagery[0] / Math.max(1, s.imagery[1]) + (s.vt !== 'loading' ? 0.5 : 0) + (s.osmDone ? 0.5 : 0)) / 3;
+  write($('load').firstElementChild!, s.building ? `${t.stepBuild} ${Math.round(s.built * 100)} %` : [`${t.stepElevation} ${s.elevation.join('/')}`, `${t.stepImagery} ${s.imagery.join('/')}`, osm, `${sec} s`].join('\n'));
+  const k = s.building ? s.built : (s.elevation[0] / s.elevation[1] + s.imagery[0] / Math.max(1, s.imagery[1]) + (s.vt !== 'loading' ? 0.5 : 0) + (s.osmDone ? 0.5 : 0)) / 3;
   ($('load').querySelector('i') as HTMLElement).style.width = clamp(k) * 100 + '%';
 }
 
