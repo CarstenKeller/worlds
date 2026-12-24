@@ -220,7 +220,7 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
   const dense = (x: number, z: number) => {
     let s = 0;
     for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) s += cover.get(cellKey(Math.floor(x / 100) + u, Math.floor(z / 100) + v)) ?? 0;
-    return s / 90000 > 0.28;
+    return s / 90000;
   };
   for (let fi = 0; fi < list.length; fi++) {
     const p = pace.tick(fi / list.length);
@@ -257,7 +257,7 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     // Verwinkelte Häuser und solche mit Innenhof: Dachflächen rundum nach innen geneigt, oben flach (Schätzung A16)
     const areaAll = Math.abs(signedArea(outerR));
     const kindOf = f.tags.building ?? f.tags['building:part'] ?? 'yes';
-    const old = height >= 9 && height < 32 && minHeight === 0 && dense(cx, cz) && !/^(industrial|warehouse|office|hospital|train_station|supermarket|parking|hotel)$/.test(kindOf);
+    const old = height >= 9 && height < 32 && minHeight === 0 && dense(cx, cz) > 0.28 && !/^(industrial|warehouse|office|hospital|train_station|supermarket|parking|hotel)$/.test(kindOf);
     const inset = !guess && !shape && !isRoofOnly && old && areaAll > 60 && areaAll < 6000 && rand() < 0.88 ? roofInset(outerR, holes) : null;
     if (inset) roofHeight = Math.min(inset.d * 0.95, height * 0.3);
     const base = isRoofOnly ? gMin + Math.max(minHeight, height - 0.5) : gMin + minHeight - (minHeight > 0 ? 0 : 1.0);
@@ -268,7 +268,7 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     // Fassadentyp: Wohnhäuser modern/klassisch, ~20 % Klinker; große Bauten eher modern
     const big = Math.abs(signedArea(outerR)) > 400 || height > 13;
     const vr = rand();
-    const variant = old ? (vr < 0.82 ? 3 : 0) : vr < 0.2 ? 2 : big || vr < 0.6 ? 0 : 1;
+    const variant = old ? (vr < 0.82 ? 3 : 0) : vr < 0.2 && dense(cx, cz) < 0.18 ? 2 : big || vr < 0.6 ? 0 : 1;
     const floorH = variant === 3 ? 3.7 : FLOOR_HEIGHT;
     const wallCol = cssColor(f.tags['building:colour'], new THREE.Color(variant === 2 ? '#f4efe9' : (variant === 3 ? WALL_OLD : WALL_COLORS)[Math.floor(rand() * (variant === 3 ? WALL_OLD : WALL_COLORS).length)]));
     const sloped = !!inset || (roofHeight > 0 && (shape === 'gabled' || shape === 'hipped' || shape === 'pyramidal'));
@@ -280,7 +280,8 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     if (!isRoofOnly && f.tags.building !== 'carport') footprints.push({ outer: outerR, holes });
     const heightKnown = !!(f.tags.height || f.tags['building:levels']);
     const roofKnown = !!f.tags['roof:shape'] || isRoofOnly;
-    const plainB_ = plainBuilding(f.tags, height);
+    // Schlanke hohe Teile sind meist Kirch- und andere Türme: ohne Wohnungsfenster
+    const plainB_ = plainBuilding(f.tags, height) || (height > 30 && areaAll < 200 && height > 3 * Math.sqrt(areaAll));
     const kk = heightKnown ? 'known' : 'est';
     const walls = (plainB_ ? plainB : facadesV[variant])[kk].at(cx, cz);
     const plinth = plinthB[kk].at(cx, cz);

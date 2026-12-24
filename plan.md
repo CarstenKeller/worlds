@@ -111,7 +111,7 @@ Herkunft je Element: Daten / Schätzung / Fantasie.
   Streifen. Ursachen: keine Prüfung gegen andere Autos/Straßen, `bridge` ungenutzt, Straßen nur an Stützpunkten aufs Gelände
   gelegt. Jetzt an den Geländedreiecken zerschnitten; Geländegitter bis 513 statt 257 Punkte. Straßennamen auch aus
   OpenFreeMap. Aufbau der 20 000-Gebäude-Stadt jetzt 4,1 s (6-fach gedrosselt 20 s), Insel 1,9 statt 1,0 Mio. Dreiecke.
-  Geprüft mit nachgebildeten Straßen/Häusern, nicht mit echten OpenFreeMap-Daten
+  Mit echten OpenFreeMap-Daten von Wien geprüft (33 000 Gebäude, 5 s); dabei Abbruch bei kurzen Straßen an Brücken gefunden
 
 ### Phase 2 – Mehr Nähe zur Wirklichkeit (offen)
 - [x] Dächer für beliebige Grundrisse schätzen (A16)
