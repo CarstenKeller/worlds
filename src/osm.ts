@@ -29,6 +29,7 @@ export interface OsmData {
   areas: AreaFeature[]; // Wald, Wasser, Wiese, …
   lines: LineFeature[]; // Straßen, Wege, Bahn, Bäche, Hecken, Zäune, Baumreihen
   points: PointFeature[]; // Einzelbäume
+  churches?: Pt[]; // Orte von Gotteshäusern, wenn das Gebäude selbst keine Nutzung trägt (Vektorkacheln)
   names?: LineFeature[]; // Straßennamen, wenn sie getrennt von den Straßen kommen (Vektorkacheln)
 }
 

@@ -230,8 +230,10 @@ export function drape(poly: Pt[], hf: HeightField, lift: number, color: THREE.Co
       const cell = cut(cut(col, (q) => q[1] - j), (q) => j + 1 - q[1]);
       if (cell.length < 3) continue;
       const a = hf.at(i, j), b = hf.at(Math.min(i + 1, hf.n - 1), j), c = hf.at(i, Math.min(j + 1, hf.n - 1)), e = hf.at(Math.min(i + 1, hf.n - 1), Math.min(j + 1, hf.n - 1));
-      for (const s of [1, -1]) {
-        const p = cut(cell, (q) => s * (i + 1 + j - q[0] - q[1]));
+      // Fast ebene Zelle (Abweichung unter 2 cm): nicht entlang der Diagonale teilen
+      const even = Math.abs(a + e - b - c) < 0.04;
+      for (const s of even ? [1] : [1, -1]) {
+        const p = even ? cell : cut(cell, (q) => s * (i + 1 + j - q[0] - q[1]));
         if (p.length < 3) continue;
         const w = p.map(([gx, gz]) => {
           const fx = gx - i, fz = gz - j;

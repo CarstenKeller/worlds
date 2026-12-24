@@ -3,6 +3,7 @@ import { HeightField } from './terrain';
 import { AreaFeature, LineFeature, OsmData } from './osm';
 import { Deck, Surface, buildDecks, drape } from './decks';
 import { roofInset } from './roof';
+import { LodBuilding, buildLodHouse, lodArea } from './lod2';
 import { NO_PACE, Pace } from './pace';
 import { Near, SMALL_WORLD } from './near';
 import { PolyIndex, Polygon, Pt, Ring, cellKey, densify, parseMeters, pointInPolygon, pointInRing, rng, ringBounds, signedArea } from './util';
@@ -197,7 +198,7 @@ export function guessRoof(tags: Record<string, string>, ring: Ring, height: numb
 /** Dachfarbe aus dem Luftbild ablesen (leicht aufgehellt, Sättigung begrenzt). */
 export type ColorSampler = (x: number, z: number) => THREE.Color | null;
 
-export async function buildBuildings(list: AreaFeature[], hf: HeightField, radius: number, seed: number, roofColorAt?: ColorSampler, pace: Pace = NO_PACE) {
+export async function buildBuildings(list: AreaFeature[], hf: HeightField, radius: number, seed: number, roofColorAt?: ColorSampler, pace: Pace = NO_PACE, lod: LodBuilding[] = []) {
   // Herkunft (A-01): "known" = Angabe aus den Daten, "est" = geschätzt
   const size = tileSize(radius);
   const mk = () => ({ known: new Tiles(size), est: new Tiles(size) });
@@ -217,13 +218,17 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     const b = ringBounds(f.poly.outer), k = cellKey(Math.floor((b.minX + b.maxX) / 200), Math.floor((b.minZ + b.maxZ) / 200));
     cover.set(k, (cover.get(k) ?? 0) + Math.abs(signedArea(f.poly.outer)) - f.poly.holes.reduce((s, h) => s + Math.abs(signedArea(h)), 0));
   }
+  for (const l of lod) {
+    const b = ringBounds(l.outline[0]?.outer ?? []), k = cellKey(Math.floor((b.minX + b.maxX) / 200), Math.floor((b.minZ + b.maxZ) / 200));
+    cover.set(k, (cover.get(k) ?? 0) + l.outline.reduce((s, o) => s + Math.abs(signedArea(o.outer)) - o.holes.reduce((t, h) => t + Math.abs(signedArea(h)), 0), 0));
+  }
   const dense = (x: number, z: number) => {
     let s = 0;
     for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) s += cover.get(cellKey(Math.floor(x / 100) + u, Math.floor(z / 100) + v)) ?? 0;
     return s / 90000;
   };
   for (let fi = 0; fi < list.length; fi++) {
-    const p = pace.tick(fi / list.length);
+    const p = pace.tick(fi / (list.length + lod.length));
     if (p) await p;
     const f = list[fi];
     const { outer } = f.poly;
@@ -270,7 +275,7 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     const vr = rand();
     const variant = old ? (vr < 0.82 ? 3 : 0) : vr < 0.2 && dense(cx, cz) < 0.18 ? 2 : big || vr < 0.6 ? 0 : 1;
     const floorH = variant === 3 ? 3.7 : FLOOR_HEIGHT;
-    const wallCol = cssColor(f.tags['building:colour'], new THREE.Color(variant === 2 ? '#f4efe9' : (variant === 3 ? WALL_OLD : WALL_COLORS)[Math.floor(rand() * (variant === 3 ? WALL_OLD : WALL_COLORS).length)]));
+    const wallCol = cssColor(f.tags['building:colour'], new THREE.Color(variant === 2 ? '#f4efe9' : (old ? WALL_OLD : WALL_COLORS)[Math.floor(rand() * (old ? WALL_OLD : WALL_COLORS).length)]));
     const sloped = !!inset || (roofHeight > 0 && (shape === 'gabled' || shape === 'hipped' || shape === 'pyramidal'));
     const sampled = !f.tags['roof:colour'] && roofColorAt ? roofColorAt(cx, cz) : null;
     const roofCol = sampled ?? cssColor(
@@ -354,6 +359,29 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     } else {
       flatRoof(flats, outerR, holes, eave, roofCol, up);
     }
+  }
+  // Häuser aus dem amtlichen Stadtmodell: Höhe und Dachform vermessen, Fassade gestaltet
+  const flatOnly = new THREE.Color();
+  for (let i = 0; i < lod.length; i++) {
+    const p = pace.tick((list.length + i) / (list.length + lod.length));
+    if (p) await p;
+    const l = lod[i];
+    if (!l.outline.length) continue;
+    const bb = ringBounds(l.outline[0].outer), cx = (bb.minX + bb.maxX) / 2, cz = (bb.minZ + bb.maxZ) / 2;
+    if (cx * cx + cz * cz > radius * radius) continue;
+    const kind = l.tags.building ?? 'yes', h = l.top - l.base, church = /^(church|cathedral|chapel|synagogue|mosque)$/.test(kind) && h > 33 && lodArea(l) < 4500; // sonst meist Kloster oder Palais mit Kapelle
+    const old = !/^(industrial|warehouse|office|hospital|train_station|supermarket|parking|hotel)$/.test(kind) && dense(cx, cz) > 0.18 && h > 9;
+    const vr = rand(), variant = old ? (vr < 0.85 ? 3 : 0) : vr < 0.6 ? 0 : 1, cols = old ? WALL_OLD : WALL_COLORS;
+    const wall = cssColor(l.tags['building:colour'], new THREE.Color(church ? '#b9ad98' : cols[Math.floor(rand() * cols.length)]));
+    const fallback = [new THREE.Color(ROOF_FLAT[Math.floor(rand() * ROOF_FLAT.length)]), new THREE.Color(ROOF_SLOPED[Math.floor(rand() * ROOF_SLOPED.length)])];
+    const tagged = l.tags['roof:colour'] ? cssColor(l.tags['roof:colour'], flatOnly) : null, seen = roofColorAt?.(cx, cz) ?? null;
+    buildLodHouse(l, {
+      walls: facadesV[variant].known, plain: plainB.known, trim: plinthB.known, roofs: roofsB.known, flats: flatB.known, hf,
+      wall, plinth: new THREE.Color('#8a8580').multiplyScalar(0.85 + rand() * 0.3), roof: (_x, _z, sloped) => tagged ?? seen ?? fallback[sloped ? 1 : 0],
+      floor: variant === 3 ? 3.7 : FLOOR_HEIGHT, module: FACADE_MODULE, cornice: variant === 3, windows: !church && !plainBuilding(l.tags, h),
+    });
+    for (const o of l.outline) footprints.push(o);
+    if (!church && lodArea(l) > 25 && h > 3.2) entrances.push({ ring: ccw(l.outline[0].outer), area: lodArea(l), residential: !/^(industrial|warehouse|commercial|retail|office|school|hospital|train_station)$/.test(kind) });
   }
   const pair = (p: { known: Tiles; est: Tiles }) => ({ known: p.known.build(), est: p.est.build() });
   return {
@@ -470,7 +498,7 @@ export function roadStyle(t: Record<string, string>): LineStyle | null {
 }
 
 /** Band entlang einer Linie, an das Gelände angeschmiegt. */
-function ribbon(tiles: Tiles, line: Pt[], hf: HeightField, width: number, lift: number, color: THREE.Color, radius: number) {
+function ribbon(tiles: Tiles, line: Pt[], hf: HeightField, width: number, lift: number, color: THREE.Color, radius: number, capped: Set<string>) {
   const pts = densify(line, Math.max(6, hf.step * 1.5));
   const half = width / 2;
   const left: Pt[] = [], right: Pt[] = [];
@@ -487,14 +515,21 @@ function ribbon(tiles: Tiles, line: Pt[], hf: HeightField, width: number, lift: 
   for (let i = 0; i < pts.length - 1; i++) {
     const m = pts[i];
     if (m[0] * m[0] + m[1] * m[1] > r2) continue;
-    // Zwei Dreiecke statt eines Vierecks: in engen Kurven ist es nicht konvex
-    drape([left[i], right[i], right[i + 1]], hf, lift, color, tiles.at(m[0], m[1]));
-    drape([left[i], right[i + 1], left[i + 1]], hf, lift, color, tiles.at(m[0], m[1]));
+    const q = [left[i], right[i], right[i + 1], left[i + 1]], mb = tiles.at(m[0], m[1]);
+    const turn = q.map((a, k) => { const b = q[(k + 1) % 4], c = q[(k + 2) % 4]; return Math.sign((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])); });
+    if (Math.abs(turn[0] + turn[1] + turn[2] + turn[3]) === 4) drape(q, hf, lift, color, mb);
+    else { // in engen Kurven nicht konvex: zwei Dreiecke
+      drape([q[0], q[1], q[2]], hf, lift, color, mb);
+      drape([q[0], q[2], q[3]], hf, lift, color, mb);
+    }
   }
   // Runde Enden schließen die Keile, wo Straßenstücke im Winkel aufeinandertreffen
   if (width < 3) return;
   for (const [x, z] of [pts[0], pts[pts.length - 1]]) {
-    if (x * x + z * z > r2) continue;
+    // eine je Knoten genügt; die breiteste Straße kommt zuerst
+    const key = Math.round(x) + ',' + Math.round(z);
+    if (x * x + z * z > r2 || capped.has(key)) continue;
+    capped.add(key);
     drape(Array.from({ length: 8 }, (_, k): Pt => [x + Math.cos((k / 4) * Math.PI) * half, z + Math.sin((k / 4) * Math.PI) * half]), hf, lift, color, tiles.at(x, z));
   }
 }
@@ -507,12 +542,12 @@ export async function buildLines(lines: LineFeature[], decks: Deck[], hf: Height
     .map((l) => ({ l, s: roadStyle(l.tags) }))
     .filter((x): x is { l: LineFeature; s: LineStyle } => !!x.s)
     .sort((a, b) => b.s.width - a.s.width);
-  const segs: RoadSeg[] = [];
+  const segs: RoadSeg[] = [], capped = new Set<string>();
   let done = 0;
   for (const { l, s } of items) {
     const p = pace.tick(done++ / items.length);
     if (p) await p;
-    ribbon(tiles, l.line, hf, s.width, s.lift, new THREE.Color(s.color), radius);
+    ribbon(tiles, l.line, hf, s.width, s.lift, new THREE.Color(s.color), radius, capped);
     if (l.tags.highway || l.tags.railway || l.tags.waterway)
       for (let i = 0; i < l.line.length - 1; i++) segs.push({ a: l.line[i], b: l.line[i + 1], half: s.width / 2, kind: l.tags.highway ?? (l.tags.railway ? 'rail' : 'water'), src: l });
   }

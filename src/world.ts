@@ -11,6 +11,7 @@ import {
   buildBarriers, buildBuildings, buildLines, buildRim, buildTrees, buildWater, carveWater, paintGround, placeTrees,
 } from './builders';
 import { Surface, planDecks } from './decks';
+import { loadLod2, mergeLod2 } from './lod2';
 import { Near } from './near';
 import { createPace } from './pace';
 import { PolyIndex, Polygon, cellKey, pointInPolygon, ringBounds, seedFrom } from './util';
@@ -28,6 +29,8 @@ export interface WorldOptions {
 export interface WorldStats {
   buildings: number;
   trees: number;
+  /** davon aus einem amtlichen Stadtmodell */
+  lod2: number;
   cars: number;
   lamps: number;
   lines: number;
@@ -93,7 +96,8 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   const elevP = loadElevation(frame, half, (d, t) => { st.elevation = [d, t]; report(); }, signal);
   const osmP = loadOsmData(frame, o, st, report, signal);
   const texP = loadImageryCanvas(frame, half, o, (d, t) => { st.imagery = [d, t]; report(); }, signal);
-  const [elev, osmRes, tex] = await Promise.all([elevP, osmP, texP]);
+  const lodP = loadLod2(o.center, frame, half, signal);
+  const [elev, osmRes, tex, lodAll] = await Promise.all([elevP, osmP, texP, lodP]);
   const osm = osmRes.data;
   const osmError = osmRes.error;
   const hf = buildHeightField(frame, half, elev.sample);
@@ -152,9 +156,16 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
         if (partCenters.get(cellKey(i, j))?.some(([x, z]) => pointInPolygon(x, z, poly))) return true;
     return false;
   };
-  const buildingsToDraw = osm.buildings.filter((b) => b.tags['building:part'] || !hasParts(b.poly));
+  // Gotteshäuser aus den Ortspunkten der Vektorkacheln an ihr Gebäude heften
+  if (osm.churches) {
+    const idx = new PolyIndex(osm.buildings.map((b) => b.poly)), at = new Set(osm.churches.map(([x, z]) => idx.at(x, z)));
+    for (const b of osm.buildings) if (b.tags.building === 'yes' && at.has(b.poly)) b.tags = { ...b.tags, building: 'church' };
+  }
+  // Amtliches Stadtmodell geht vor, wo es Häuser kennt (ohne OSM-Daten gilt es allein)
+  const merged = lodAll?.length ? (osm.buildings.length ? mergeLod2(lodAll, osm.buildings) : { lod: lodAll, rest: [] }) : { lod: [], rest: osm.buildings };
+  const buildingsToDraw = merged.rest.filter((b) => b.tags['building:part'] || !hasParts(b.poly));
   await pace.stage(0.02, 0.4);
-  const b = await buildBuildings(buildingsToDraw, hf, o.radius, seed, roofColorAt, pace);
+  const b = await buildBuildings(buildingsToDraw, hf, o.radius, seed, roofColorAt, pace, merged.lod);
   // Kollision: Gesamtumrisse (auch die zerlegten)
   const footprints = b.footprints;
   const houses = new PolyIndex(footprints);
@@ -271,7 +282,8 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
     overview: () => near.update(null),
     half,
     stats: {
-      buildings: buildingsToDraw.length,
+      buildings: buildingsToDraw.length + merged.lod.length,
+      lod2: merged.lod.length,
       trees: trees.length,
       cars: cl.cars,
       lamps: cl.lamps,

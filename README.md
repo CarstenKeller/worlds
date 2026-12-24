@@ -36,3 +36,6 @@ Geländehöhen: Mapzen/AWS Terrain Tiles · Objekte: © OpenStreetMap-Mitwirkend
 abgefragt über die Overpass API · Bodentextur je nach Wahl: Esri World Imagery
 (Esri-Nutzungsbedingungen, keine offene Lizenz), OpenTopoMap (CC-BY-SA), OpenStreetMap ·
 Ortssuche: Nominatim · Schrift: Archivo (SIL Open Font License) · Himmel und Zeichen: OneAppAhead.
+
+3D-Gebäude in Wien: „Generalisiertes Dachmodell (LOD2.1) Wien“, Datenquelle: Stadt Wien – data.wien.gv.at,
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.de), für die App vereinfacht (`tools/wien_lod2.py`).

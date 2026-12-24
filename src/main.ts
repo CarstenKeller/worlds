@@ -9,6 +9,7 @@ import { daylight } from './sky';
 import { ELEVATION_ATTRIBUTION, IMAGERY_SOURCES, OSM_ATTRIBUTION } from './sources';
 import { Stage, openRenderer } from './stage';
 import { VT_ATTRIBUTION } from './vectortiles';
+import { LOD2_ATTRIBUTION } from './lod2';
 import { LoadState, createWorld } from './world';
 
 /*
@@ -299,7 +300,7 @@ async function load(next: Params) {
     stage.setTime(hours, next.lat, next.lon);
     mark(0, 0);
     const own = next.url.replace(/^https?:\/\/([^/]+).*/, '$1');
-    write($('sources'), [ELEVATION_ATTRIBUTION, OSM_ATTRIBUTION, world.stats.osmSource === 'openfreemap' ? VT_ATTRIBUTION : '', src.attribution || (next.src === 'custom' ? own : '')].filter(Boolean).join(' · '));
+    write($('sources'), [ELEVATION_ATTRIBUTION, OSM_ATTRIBUTION, world.stats.osmSource === 'openfreemap' ? VT_ATTRIBUTION : '', world.stats.lod2 ? LOD2_ATTRIBUTION : '', src.attribution || (next.src === 'custom' ? own : '')].filter(Boolean).join(' · '));
     if (world.stats.osmError) note(`${t.osmFailed} (${world.stats.osmError})`);
     if (world.stats.failedImageryTiles) note(t.tilesFailed(world.stats.failedImageryTiles));
     if (world.stats.failedElevationTiles) note(t.elevFailed(world.stats.failedElevationTiles));
@@ -851,7 +852,7 @@ $('info').onclick = () => {
     </form>
     <h3>${t.sources}</h3>
     ${st ? `<p>${t.stats(st.buildings, st.trees)}${st.osmSource ? ' · ' + t.osmSourceLabel(st.osmSource) : ''}</p>` : ''}
-    <p>${[ELEVATION_ATTRIBUTION, OSM_ATTRIBUTION, VT_ATTRIBUTION, 'Nominatim', ...IMAGERY_SOURCES.map((s) => s.attribution).filter(Boolean)].join(' · ')}</p>`);
+    <p>${[ELEVATION_ATTRIBUTION, OSM_ATTRIBUTION, VT_ATTRIBUTION, LOD2_ATTRIBUTION, 'Nominatim', ...IMAGERY_SOURCES.map((s) => s.attribution).filter(Boolean)].join(' · ')}</p>`);
   const form = $<HTMLFormElement>('settings'), src = form.elements.namedItem('src') as HTMLSelectElement;
   src.onchange = () => ((form.querySelector('[data-custom]') as HTMLElement).hidden = src.value !== 'custom');
   form.onsubmit = (e) => {

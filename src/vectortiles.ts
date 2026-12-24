@@ -105,7 +105,7 @@ function areaTags(layer: string, p: Record<string, unknown>): Tags | null {
 /** Eine Kachel (PBF) in lokale Geometrien umwandeln. */
 export function decodeTile(buf: ArrayBuffer | Uint8Array, x: number, y: number, z: number, frame: LocalFrame, out: OsmData) {
   const tile = new VectorTile(new PbfReader(buf instanceof Uint8Array ? buf : new Uint8Array(buf)));
-  for (const name of ['building', 'transportation', 'transportation_name', 'water', 'waterway', 'landcover', 'landuse', 'park']) {
+  for (const name of ['building', 'transportation', 'transportation_name', 'water', 'waterway', 'landcover', 'landuse', 'park', 'poi']) {
     const layer = tile.layers[name];
     if (!layer) continue;
     const e = layer.extent;
@@ -113,6 +113,10 @@ export function decodeTile(buf: ArrayBuffer | Uint8Array, x: number, y: number, 
     for (let i = 0; i < layer.length; i++) {
       const f = layer.feature(i);
       const props = f.properties as Record<string, unknown>;
+      if (f.type === 1) {
+        if (name === 'poi' && props.class === 'place_of_worship') for (const g of f.loadGeometry()) for (const q of g) if (q.x >= 0 && q.y >= 0 && q.x < e && q.y < e) (out.churches ??= []).push(toLocal(q));
+        continue;
+      }
       if (f.type === 2) {
         let tags: Tags | null = null;
         if (name === 'transportation_name') {

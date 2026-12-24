@@ -132,6 +132,10 @@ export class PolyIndex {
         }
     }
   }
+  /** Der Umriss an dieser Stelle */
+  at(x: number, z: number): Polygon | undefined {
+    return this.map.get(cellKey(Math.floor(x / this.cell), Math.floor(z / this.cell)))?.find((p) => pointInPolygon(x, z, p));
+  }
   /** Liegt der Punkt in einem Umriss? holes = false zählt Innenhöfe mit. */
   hit(x: number, z: number, holes = true): boolean {
     const l = this.map.get(cellKey(Math.floor(x / this.cell), Math.floor(z / this.cell)));

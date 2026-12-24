@@ -57,6 +57,9 @@ statt APK. Die Designentscheidungen (D-xx) werden sinngemäß aufs Web
 - A16 Dichte Viertel (über 28 % der Fläche im Umkreis von rund 150 m bebaut): Häuser von 9 bis 32 m Höhe bekommen helle Putzfassaden
   mit Gesimsen (Gründerzeit-Art) und rundum geneigte Dächer, auch mit Innenhof. Typisch für Mitteleuropa, nicht das echte
   Aussehen des einzelnen Hauses.
+- A17 Stadtmodell Wien geht vor OSM, wo es ein Haus kennt. Das Modell ist älter: Häuser ohne Gegenstück in OSM entfallen,
+  neue kommen aus OSM. Höhe und Dachform gelten als bekannt („Echt“), Fassade, Fenster und Farben bleiben gestaltet.
+  Schmale Teile, die mehr als 8 m über die übliche Traufe ragen, gelten als Türme ohne Fenster.
 - A4 Bäume: in Wald-/Gehölzflächen zufällig, aber reproduzierbar verteilt
   (fester Zufallsstartwert aus der Position); Laub-/Nadelbaum aus `leaf_type`.
 - A5 Kollision mit Gebäuden und Baumstämmen (seit 2026-11-10 auf Wunsch); Büsche, Hecken, Zäune bleiben durchlässig.
@@ -115,7 +118,10 @@ Herkunft je Element: Daten / Schätzung / Fantasie.
 
 ### Phase 2 – Mehr Nähe zur Wirklichkeit (offen)
 - [x] Dächer für beliebige Grundrisse schätzen (A16)
-- [ ] Echte Dachformen aus offenen 3D-Stadtmodellen (z. B. Wien LOD2) – Lizenz, Format und Abruf zu prüfen
+- [x] Echte Dachformen und Höhen für Wien (rund 2 km um den Stephansplatz) aus dem Generalisierten Dachmodell LOD2.1 der
+  Stadt Wien, CC BY 4.0 (A17). Der Server der Stadt erlaubt keinen Abruf aus fremden Webseiten, deshalb mit
+  `tools/wien_lod2.py` aufbereitet unter `public/lod2/wien` (69 Blätter, 4 MB). Insel 2,5 Mio. Dreiecke
+- [ ] Weitere Städte mit offenem LOD2 (Lizenz und Format je Stadt zu prüfen)
 - [ ] Genaueres Gelände (z. B. offene DGM1-Daten der Bundesländer, wo per CORS abrufbar – zu prüfen)
 - [x] Brücken mit Deck, begehbar (A15); offen: Tunnel, Kreuzungen in mehreren Ebenen (`layer`)
 - [ ] Felder/Wiesen mit Gras-Bewuchs, Laternen, Bänke, Zäune mit Pfosten
