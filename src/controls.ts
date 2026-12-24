@@ -1,184 +1,97 @@
-import * as THREE from 'three';
 import { Polygon, pointInPolygon, ringBounds } from './util';
 
-/**
- * Ich-Perspektive: Kamera auf Augenhöhe über dem Gelände.
- * Desktop: WASD/Pfeile + Maus (Pointer-Lock), Umschalt = rennen.
- * Touch: linke Bildschirmhälfte = Joystick (gehen), rechte Hälfte = umsehen.
- */
+export interface Post { x: number; z: number; r: number }
+/** Standort und Blick; yaw = 0 ist Norden, wächst nach Westen. */
+export interface Pose { x: number; y: number; z: number; yaw: number; pitch: number }
+export const WALK = 1.6; // m/s
+export const RUN = 6.4;
+
+const CELL = 10;
+const key = (x: number, z: number) => Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
+
+/** Gehen mit Kollision: Gebäude, Baumstämme, Hindernisse der Fantasie-Ebene und der Rand der Welt. */
 export class Walker {
-  yaw = 0;
-  pitch = 0;
-  eyeHeight = 1.5;
-  speed = 1.6; // m/s (Gehen)
-  runFactor = 4;
-  private keys = new Set<string>();
-  private joy = { id: -1, x0: 0, y0: 0, dx: 0, dy: 0 };
-  private look = { id: -1, x: 0, y: 0 };
-  private grid = new Map<string, Polygon[]>();
-  private posts = new Map<string, { x: number; z: number; r: number }[]>();
-  private disposers: (() => void)[] = [];
-  onJoystick?: (active: boolean, x0: number, y0: number, dx: number, dy: number) => void;
+  private houses = new Map<string, Polygon[]>();
+  private posts = new Map<string, Post[]>();
 
   constructor(
-    readonly camera: THREE.PerspectiveCamera,
-    readonly dom: HTMLElement,
     readonly ground: (x: number, z: number) => number,
     readonly radius: number,
     buildings: Polygon[],
-    /** Runde Hindernisse (Baumstämme): Mittelpunkt und Radius inkl. Körperbreite */
-    posts: { x: number; z: number; r: number }[] = [],
+    /** Runde Hindernisse: Mittelpunkt und Radius inkl. Körperbreite */
+    posts: Post[] = [],
   ) {
     this.setPosts(posts);
     for (const p of buildings) {
       const b = ringBounds(p.outer);
-      for (let i = Math.floor(b.minX / 10); i <= Math.floor(b.maxX / 10); i++)
-        for (let j = Math.floor(b.minZ / 10); j <= Math.floor(b.maxZ / 10); j++) {
+      for (let i = Math.floor(b.minX / CELL); i <= Math.floor(b.maxX / CELL); i++)
+        for (let j = Math.floor(b.minZ / CELL); j <= Math.floor(b.maxZ / CELL); j++) {
           const k = i + ',' + j;
-          (this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(p);
+          (this.houses.get(k) ?? this.houses.set(k, []).get(k)!).push(p);
         }
     }
-    this.bind();
-  }
-
-  private on<K extends keyof WindowEventMap>(t: EventTarget, type: K | string, fn: (e: any) => void, opts?: AddEventListenerOptions) {
-    t.addEventListener(type, fn, opts);
-    this.disposers.push(() => t.removeEventListener(type, fn, opts));
-  }
-
-  private bind() {
-    const d = this.dom;
-    this.on(window, 'keydown', (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest?.('input,select,textarea')) return;
-      this.keys.add(e.code);
-    });
-    this.on(window, 'keyup', (e: KeyboardEvent) => this.keys.delete(e.code));
-    this.on(window, 'blur', () => this.keys.clear());
-    this.on(d, 'click', () => {
-      if (matchMedia('(pointer: fine)').matches && document.pointerLockElement !== d) d.requestPointerLock?.();
-    });
-    this.on(document, 'mousemove', (e: MouseEvent) => {
-      if (document.pointerLockElement !== d) return;
-      this.turn(e.movementX * 0.0022, e.movementY * 0.0022);
-    });
-    this.on(d, 'touchstart', (e: TouchEvent) => {
-      for (const t of Array.from(e.changedTouches)) {
-        if (t.clientX < window.innerWidth / 2 && this.joy.id < 0) {
-          this.joy = { id: t.identifier, x0: t.clientX, y0: t.clientY, dx: 0, dy: 0 };
-          this.onJoystick?.(true, t.clientX, t.clientY, 0, 0);
-        } else if (this.look.id < 0) this.look = { id: t.identifier, x: t.clientX, y: t.clientY };
-      }
-      e.preventDefault();
-    }, { passive: false });
-    this.on(d, 'touchmove', (e: TouchEvent) => {
-      for (const t of Array.from(e.changedTouches)) {
-        if (t.identifier === this.joy.id) {
-          this.joy.dx = t.clientX - this.joy.x0;
-          this.joy.dy = t.clientY - this.joy.y0;
-          this.onJoystick?.(true, this.joy.x0, this.joy.y0, this.joy.dx, this.joy.dy);
-        } else if (t.identifier === this.look.id) {
-          this.turn((t.clientX - this.look.x) * 0.005, (t.clientY - this.look.y) * 0.005);
-          this.look.x = t.clientX;
-          this.look.y = t.clientY;
-        }
-      }
-      e.preventDefault();
-    }, { passive: false });
-    const end = (e: TouchEvent) => {
-      for (const t of Array.from(e.changedTouches)) {
-        if (t.identifier === this.joy.id) {
-          this.joy.id = -1;
-          this.joy.dx = this.joy.dy = 0;
-          this.onJoystick?.(false, 0, 0, 0, 0);
-        }
-        if (t.identifier === this.look.id) this.look.id = -1;
-      }
-    };
-    this.on(d, 'touchend', end);
-    this.on(d, 'touchcancel', end);
-  }
-
-  private turn(dx: number, dy: number) {
-    this.yaw -= dx;
-    this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - dy));
   }
 
   /** Runde Hindernisse neu setzen (z. B. beim Wechsel Echt/Fantasie). */
-  setPosts(posts: { x: number; z: number; r: number }[]) {
+  setPosts(posts: Post[]) {
     this.posts.clear();
     for (const c of posts) {
-      const k = Math.floor(c.x / 10) + ',' + Math.floor(c.z / 10);
+      const k = key(c.x, c.z);
       (this.posts.get(k) ?? this.posts.set(k, []).get(k)!).push(c);
     }
   }
 
-  blocked(x: number, z: number): boolean {
-    if (x * x + z * z > (this.radius - 0.5) ** 2) return true;
-    const gx = Math.floor(x / 10), gz = Math.floor(z / 10);
-    const l = this.grid.get(gx + ',' + gz);
-    if (l && l.some((p) => pointInPolygon(x, z, p))) return true;
-    // Stämme: auch Nachbarzellen prüfen (Radius kann über die Zellgrenze reichen)
+  blocked(x: number, z: number, margin = 0): boolean {
+    if (Math.hypot(x, z) > this.radius - 0.5 - margin) return true;
+    if (this.houses.get(key(x, z))?.some((p) => pointInPolygon(x, z, p))) return true;
+    // Auch Nachbarzellen prüfen (Radius kann über die Zellgrenze reichen)
     for (let i = -1; i <= 1; i++)
       for (let j = -1; j <= 1; j++)
-        for (const c of this.posts.get(gx + i + ',' + (gz + j)) ?? [])
-          if ((x - c.x) ** 2 + (z - c.z) ** 2 < c.r * c.r) return true;
+        for (const c of this.posts.get(key(x + i * CELL, z + j * CELL)) ?? [])
+          if (Math.hypot(x - c.x, z - c.z) < c.r + margin) return true;
     return false;
   }
 
-  setPosition(x: number, z: number) {
-    this.camera.position.set(x, this.ground(x, z) + this.eyeHeight, z);
-  }
-
-  /** Freien Startpunkt nahe der Mitte suchen (nicht in einem Gebäude). */
-  findStart(): [number, number] {
-    for (let r = 0; r < this.radius; r += 3)
-      for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
-        const x = Math.cos(a) * r, z = Math.sin(a) * r;
-        if (!this.blocked(x, z) && !this.blocked(x + 0.4, z) && !this.blocked(x - 0.4, z)) return [x, z];
-        if (r === 0) break;
+  /** Nächste freie Stelle zu (x, z) mit etwas Platz ringsum. */
+  free(x: number, z: number): [number, number] {
+    const d = Math.hypot(x, z), lim = Math.max(0, this.radius - 3);
+    if (d > lim) { x *= lim / d; z *= lim / d; }
+    const ok = (a: number, b: number) => ![[0, 0], [0.8, 0], [-0.8, 0], [0, 0.8], [0, -0.8]].some(([u, v]) => this.blocked(a + u, b + v, 0.6));
+    for (let r = 0; r < this.radius; r += r < 30 ? 1.5 : 6)
+      for (let i = 0, n = r ? 16 : 1; i < n; i++) {
+        const a = x + Math.cos((i / n) * Math.PI * 2) * r, b = z + Math.sin((i / n) * Math.PI * 2) * r;
+        if (ok(a, b)) return [a, b];
       }
     return [0, 0];
   }
 
-  update(dt: number) {
-    let f = 0, s = 0;
-    const k = this.keys;
-    if (k.has('KeyW') || k.has('ArrowUp')) f += 1;
-    if (k.has('KeyS') || k.has('ArrowDown')) f -= 1;
-    if (k.has('KeyA')) s -= 1;
-    if (k.has('KeyD')) s += 1;
-    if (k.has('ArrowLeft')) this.yaw += 1.8 * dt;
-    if (k.has('ArrowRight')) this.yaw -= 1.8 * dt;
-    let run = k.has('ShiftLeft') || k.has('ShiftRight');
-    if (this.joy.id >= 0) {
-      const max = 60;
-      const jx = Math.max(-1, Math.min(1, this.joy.dx / max)), jy = Math.max(-1, Math.min(1, this.joy.dy / max));
-      f -= jy;
-      s += jx;
-      if (Math.hypot(this.joy.dx, this.joy.dy) > max * 1.6) run = true;
+  /** Blickrichtung mit der weitesten freien Sicht, möglichst nahe an der gewünschten. */
+  openView(x: number, z: number, want: number): number {
+    let yaw = want, best = -1;
+    for (let i = 0; i < 16; i++) {
+      const a = want + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 8);
+      let d = 0;
+      while (d < 45 && !this.blocked(x - Math.sin(a) * d, z - Math.cos(a) * d)) d += 1.5;
+      const v = d - Math.ceil(i / 2) * 3.5;
+      if (v > best) { best = v; yaw = a; }
     }
-    const len = Math.hypot(f, s);
-    if (len > 1) { f /= len; s /= len; }
-    const v = this.speed * (run ? this.runFactor : 1) * dt;
-    const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
-    // Blickrichtung (yaw=0) = -z = Norden
-    const dx = (-sin * f + cos * s) * v;
-    const dz = (-cos * f - sin * s) * v;
-    const p = this.camera.position;
-    let x = p.x, z = p.z;
-    // Achsenweise prüfen: an Wänden entlanggleiten statt hängenbleiben
-    if (!this.blocked(x + dx, z)) x += dx;
-    if (!this.blocked(x, z + dz)) z += dz;
-    const target = this.ground(x, z) + this.eyeHeight;
-    // Sanft nachführen, damit Stufen im Gelände nicht ruckeln
-    const y = p.y + (target - p.y) * Math.min(1, dt * 12);
-    p.set(x, y, z);
-    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    return yaw;
   }
 
-  dispose() {
-    this.disposers.forEach((d) => d());
-    this.disposers = [];
-    if (document.pointerLockElement === this.dom) document.exitPointerLock();
+  /** Einen Zeitschritt gehen: v vorwärts, side seitwärts (m/s). Gibt zurück, ob es voranging. */
+  walk(me: Pose, v: number, side: number, dt: number, eye: number): boolean {
+    const s = Math.sin(me.yaw), c = Math.cos(me.yaw);
+    // In kleinen Schritten, damit Rennen bei wenigen Bildern je Sekunde nicht durch dünne Wände springt
+    const n = Math.max(1, Math.ceil((Math.hypot(v, side) * dt) / 0.25));
+    const dx = ((-s * v + c * side) * dt) / n, dz = ((-c * v - s * side) * dt) / n;
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      // Achsenweise prüfen: an Wänden entlanggleiten statt hängenbleiben
+      if (dx && !this.blocked(me.x + dx, me.z)) { me.x += dx; moved = true; }
+      if (dz && !this.blocked(me.x, me.z + dz)) { me.z += dz; moved = true; }
+    }
+    // Sanft nachführen, damit Stufen im Gelände nicht ruckeln
+    me.y += (this.ground(me.x, me.z) + eye - me.y) * Math.min(1, dt * 12);
+    return moved;
   }
 }

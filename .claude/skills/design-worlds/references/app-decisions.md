@@ -9,7 +9,7 @@ Widerspruch gilt in dieser App der Eintrag hier.
 
 Web-App (nicht Android). Wörtlich: „eine dreidimensionale virtuelle Welt erschaffen, in der ich mich frei bis zu den Grenzen aus meiner Perspektive (standard 1,5m über dem Boden) bewegen kann“, „möglichst nah“ am freien Kartenmaterial (2026-11-10, /i).
 
-Hinweis: Die Umsetzungsdetails der D-xx im Register beziehen sich auf Android/Compose; in dieser Web-App sinngemäß umgesetzt (D-06 Browsersprache, D-07 Auswahl im Kopf, gespeichert in localStorage, D-01 Icon-Buttons mit Tooltip). Das ist eine Übertragung durch Claude, keine Vorgabe.
+Hinweis: Die Umsetzungsdetails der D-xx im Register beziehen sich auf Android/Compose; in dieser Web-App sinngemäß umgesetzt (D-06 Browsersprache, D-07 seit A-04 entfallen, D-01 Icon-Buttons mit Tooltip). Das ist eine Übertragung durch Claude, keine Vorgabe.
 
 ## Einträge
 
@@ -50,6 +50,23 @@ Hinweis: Die Umsetzungsdetails der D-xx im Register beziehen sich auf Android/Co
   geprüft); zudem nicht „rechtlich unbedenklich“ im Sinne von A-01.
 - **Abweichung von:** –
 - **Quelle:** abgeleitet aus A-01 und Recherche, 2026-11-10
+- **Status:** abgeleitet
+
+### A-03: Beim Gehen liegt nichts über der Aussicht
+- **Entscheidung:** Kein Wort und keine Bögen über der Welt. Ein kleines Icon unten in der Ecke zeigt eine
+  stehende, gehende oder rennende Figur.
+- **Begründung (wörtlich):** „Das Label mitten im Bild stört natürlich. Passender ist ein kleines Icon unten in der
+  Ecke, dass eine stehende, gehende oder rennende Figur anzeigt. Die blauen Bögen im Bild stören ebenfalls“
+- **Abweichung von:** –
+- **Quelle:** wörtliche Vorgabe im Chat zum Mockup, 2026-12-24
+- **Status:** bestätigt (2026-12-24)
+
+### A-04: OneAppAhead-Design direkt in der App
+- **Entscheidung:** Die App nutzt die OneAppAhead-Bordsprache: Welt als Insel im All, Leitstern zum Landen und
+  Lenken, Vorhang für A-01, Sonnenbogen für die Uhrzeit, Größe auf Bögen, Oberfläche immer Nacht.
+- **Begründung:** Auftrag, das Mockup „direkt in der App“ umzubauen. Die einzelnen Formen sind Vorschläge von Claude.
+- **Abweichung von:** D-07 (keine Auswahl Hell/Dunkel)
+- **Quelle:** Auftrag im Chat, 2026-12-24; Ausgestaltung abgeleitet
 - **Status:** abgeleitet
 
 ## Offene Designfragen dieser App

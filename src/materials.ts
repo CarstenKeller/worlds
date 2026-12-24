@@ -1,42 +1,6 @@
 import * as THREE from 'three';
 import { rng } from './util';
 
-/** Fassadentextur: ein Fensterfeld (FACADE_MODULE breit × ein Stockwerk hoch), weiß = Wandfarbe. */
-export function facadeTexture(): THREE.Texture {
-  const n = 128;
-  const c = document.createElement('canvas');
-  c.width = c.height = n;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, n, n);
-  // leichte Putzstruktur
-  const r = rng(7);
-  for (let i = 0; i < 900; i++) {
-    const v = 235 + Math.floor(r() * 20);
-    g.fillStyle = `rgb(${v},${v},${v})`;
-    g.fillRect(Math.floor(r() * n), Math.floor(r() * n), 2, 2);
-  }
-  // Fenster: Rahmen hell, Glas dunkel bläulich, Sprosse; Unterkante ~0,9 m über Geschossboden
-  const x0 = 0.3 * n, x1 = 0.7 * n, y0 = (1 - 0.82) * n, y1 = (1 - 0.32) * n; // Canvas-y nach unten
-  g.fillStyle = '#d8d8d8';
-  g.fillRect(x0 - 4, y0 - 4, x1 - x0 + 8, y1 - y0 + 8);
-  const grad = g.createLinearGradient(0, y0, 0, y1);
-  grad.addColorStop(0, '#5b6b7c');
-  grad.addColorStop(1, '#2c3642');
-  g.fillStyle = grad;
-  g.fillRect(x0, y0, x1 - x0, y1 - y0);
-  g.fillStyle = '#d8d8d8';
-  g.fillRect((x0 + x1) / 2 - 1.5, y0, 3, y1 - y0);
-  // Fensterbank
-  g.fillStyle = '#9a9a9a';
-  g.fillRect(x0 - 6, y1 + 3, x1 - x0 + 12, 4);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
-}
-
 /** Graustufen-Rauschen (Mittelwert ~0,5), kachelbar, für Feinstruktur auf Boden und Straßen. */
 export function detailTexture(): THREE.Texture {
   const n = 256;
@@ -76,36 +40,85 @@ export function detailTexture(): THREE.Texture {
 }
 
 /**
+ * Schalter, die alle Materialien einer Welt gemeinsam lesen. Als Uniforms statt Materialwechsel, weil der Vorhang
+ * (A-01) in jedem Bild beide Ansichten zeichnet und dafür nichts neu übersetzt werden darf.
+ */
+export interface Layers {
+  /** 1 = Ansicht „Echt“ (ohne Erfundenes), 0 = mit Fantasie */
+  real: { value: number };
+  /** 0 = Tag, 1 = Nacht (Fenster und Laternen leuchten) */
+  night: { value: number };
+  /** Radius der Insel in Metern */
+  disc: { value: number };
+}
+export const createLayers = (radius: number): Layers => ({ real: { value: 0 }, night: { value: 0 }, disc: { value: radius } });
+
+/**
  * Feinstruktur in ein Lambert-Material einmischen: Rauschen in Weltkoordinaten (scale = Wiederholungen
  * je Meter), nur in der Nähe (verblasst bis fadeDist), damit es in der Ferne nicht flimmert.
+ * Mit `layers` verschwindet sie in Ansicht „Echt“ (sie ist erfunden) und die Fläche endet am Inselrand.
  */
-export function addDetail(m: THREE.MeshLambertMaterial, tex: THREE.Texture, scale: number, strength: number, fadeDist = 60, vertical = false): { value: number } {
+export function addDetail(m: THREE.MeshLambertMaterial, tex: THREE.Texture, scale: number, strength: number, fadeDist = 60, vertical = false, layers?: Layers) {
   // vertical: auch senkrechte Flächen (Hecken, Mauern) bekommen Struktur statt Streifen
   const uvExpr = vertical ? 'vec2(vDetailPos.x + vDetailPos.z, vDetailPos.y * 1.3 + vDetailPos.z * 0.4)' : 'vDetailPos.xz';
-  // Schalter (A-01: Feinstruktur ist erfunden) – 0 = aus, 1 = an
-  const on = { value: 1 };
   m.onBeforeCompile = (shader) => {
     shader.uniforms.detailMap = { value: tex };
-    shader.uniforms.detailOn = on;
+    shader.uniforms.uReal = layers?.real ?? { value: 0 };
+    shader.uniforms.uDisc = layers?.disc ?? { value: 1e9 };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vDetailPos;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvDetailPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nuniform float detailOn;\nvarying vec3 vDetailPos;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nuniform float uReal;\nuniform float uDisc;\nvarying vec3 vDetailPos;')
       .replace(
         '#include <map_fragment>',
-        `#include <map_fragment>
+        `if (length(vDetailPos.xz) > uDisc) discard;
+        #include <map_fragment>
         {
           float d1 = texture2D(detailMap, ${uvExpr} * ${scale.toFixed(4)}).r;
           float d2 = texture2D(detailMap, ${uvExpr} * ${(scale * 0.137).toFixed(4)}).r;
-          float k = detailOn * ${strength.toFixed(3)} * (1.0 - smoothstep(${(fadeDist * 0.3).toFixed(1)}, ${fadeDist.toFixed(1)}, length(vViewPosition)));
+          float k = (1.0 - uReal) * ${strength.toFixed(3)} * (1.0 - smoothstep(${(fadeDist * 0.3).toFixed(1)}, ${fadeDist.toFixed(1)}, length(vViewPosition)));
           diffuseColor.rgb *= mix(1.0, (d1 * 0.65 + d2 * 0.35) * 2.0, k);
         }`,
       );
   };
   m.customProgramCacheKey = () => `detail-${scale}-${strength}-${fadeDist}-${vertical}`;
-  return on;
 }
+
+/**
+ * Textur in Ansicht „Echt“ abnehmen (A-01) und, wenn `glass` angegeben ist, nachts einen Teil der Fenster
+ * leuchten lassen. glass = Fensterfläche im Texturfeld (u0, u1, v0, v1).
+ */
+export function layeredMap(m: THREE.MeshLambertMaterial, layers: Layers, glass?: [number, number, number, number]) {
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uReal = layers.real;
+    shader.uniforms.uNight = layers.night;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uReal;\nuniform float uNight;')
+      .replace('#include <map_fragment>', 'vec4 texel = texture2D(map, vMapUv);\ndiffuseColor.rgb *= mix(texel.rgb, vec3(1.0), uReal);');
+    if (!glass) return;
+    const [u0, u1, v0, v1] = glass.map((v) => v.toFixed(4));
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+      {
+        vec2 q = fract(vMapUv), id = floor(vMapUv);
+        float pane = step(${u0}, q.x) * step(q.x, ${u1}) * step(${v0}, q.y) * step(q.y, ${v1}) * (1.0 - step(0.45, texel.g));
+        // rund die Hälfte der Fenster ist an; die Wandfarbe unterscheidet die Häuser
+        float on = step(0.52, fract(sin(dot(id + vColor.rg * 57.0, vec2(12.9898, 78.233))) * 43758.5453));
+        totalEmissiveRadiance += vec3(1.0, 0.66, 0.27) * 0.85 * pane * on * uNight * (1.0 - uReal);
+      }`,
+    );
+  };
+  m.customProgramCacheKey = () => `layered-${glass?.join(',') ?? 'plain'}`;
+}
+
+/** Fensterflächen der drei Fassadentypen aus facadeTextures() als (u0, u1, v0, v1); v zählt von unten. */
+export const FACADE_GLASS: [number, number, number, number][] = [
+  [0.27, 0.73, 0.3, 0.84],
+  [0.36, 0.64, 0.32, 0.8],
+  [0.3, 0.7, 0.32, 0.8],
+];
 
 /** Bodentextur im Speicher verkleinert lesen und daraus Dachfarben ableiten. */
 export function makeRoofSampler(ground: HTMLCanvasElement, half: number): ((x: number, z: number) => THREE.Color | null) | undefined {

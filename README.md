@@ -9,8 +9,13 @@ Bewegung aus der Ich-Perspektive (Standard 1,5 m Augenhöhe) bis zur Grenze.
 
 ## Bedienung
 
-- Desktop: ins Bild klicken (Maus fangen), WASD/Pfeiltasten gehen, Maus umsehen, Umschalt rennen, Esc Maus freigeben.
-- Touch: linke Bildschirmhälfte ziehen = gehen (weit ziehen = rennen), rechte Hälfte wischen = umsehen.
+Die Welt erscheint als Insel im All. Der Leitstern ist das eine Bedienelement (OneAppAhead-Design):
+
+- Auf der Insel: Stern auf eine Stelle ziehen = dort landen. Wischen dreht, zwei Finger vergrößern.
+- In der Welt: Stern hochziehen = gehen, weit ziehen = rennen, zur Seite = abbiegen, antippen = von allein laufen
+  (im Querformat zieht man nach links). Wischen = umsehen, Pfeil oben links = abheben.
+- Tastatur: WASD/Pfeile, Umschalt rennt, Esc hebt ab. Ein Mausklick in die Welt fängt die Maus.
+- Knöpfe: Größe, anderer Ort, Minikarte, Vorhang (links Echt, rechts Fantasie), Sonne (Uhrzeit).
 - Position und Radius stehen im Link (`#lat=…&lon=…&r=…`) und lassen sich teilen.
 
 ## Entwicklung
@@ -30,4 +35,4 @@ Auslieferung: GitHub Actions baut jeden Push und veröffentlicht auf GitHub Page
 Geländehöhen: Mapzen/AWS Terrain Tiles · Objekte: © OpenStreetMap-Mitwirkende (ODbL),
 abgefragt über die Overpass API · Bodentextur je nach Wahl: Esri World Imagery
 (Esri-Nutzungsbedingungen, keine offene Lizenz), OpenTopoMap (CC-BY-SA), OpenStreetMap ·
-Ortssuche: Nominatim · Icons: Material Icons (Apache-2.0).
+Ortssuche: Nominatim · Schrift: Archivo (SIL Open Font License) · Himmel und Zeichen: OneAppAhead.

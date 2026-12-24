@@ -4,10 +4,11 @@ import { HeightField, buildHeightField, loadElevation } from './terrain';
 import { OsmData, fetchOsm, parseOsm } from './osm';
 import { loadVectorOsm } from './vectortiles';
 import { Grass, buildCarsAndLamps, buildDoorsAndBins } from './details';
-import { addDetail, detailTexture, facadeTextures, grassTexture, makeRoofSampler, roofTexture } from './materials';
+import { FACADE_GLASS, addDetail, createLayers, detailTexture, facadeTextures, grassTexture, layeredMap, makeRoofSampler, roofTexture } from './materials';
+import { PlaceKind, createLabels } from './labels';
 import { ImagerySource, loadImage, pool, tileUrl } from './sources';
 import {
-  buildBarriers, buildBuildings, buildLines, buildTrees, buildWater, carveWater, paintGround, placeTrees,
+  buildBarriers, buildBuildings, buildLines, buildRim, buildTrees, buildWater, carveWater, paintGround, placeTrees,
 } from './builders';
 import { Polygon, pointInPolygon, ringBounds, seedFrom } from './util';
 
@@ -47,6 +48,11 @@ export interface World {
   fantasyPosts: { x: number; z: number; r: number }[];
   /** Ansicht umschalten (A-01): "fantasy" = alles, "real" = ohne Erfundenes, Schätzungen orange */
   setMode(mode: ViewMode): void;
+  /** 0 = Tag, 1 = Nacht: Fenster und Laternen (Fantasie) */
+  setNight(k: number): void;
+  /** Was an dieser Stelle ist: Name aus den Daten, sonst die Art der Fläche */
+  labelAt(x: number, z: number): { name?: string; kind: PlaceKind };
+  radius: number;
   /** Pro Bild aufrufen: nachführen, was der Kamera folgt (Gras) */
   update(x: number, z: number): void;
   /** Bodentextur (Draufsicht) für die Minikarte; deckt [-half, half]² ab */
@@ -105,11 +111,14 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   const detail = detailTexture();
   const terrainMat = new THREE.MeshLambertMaterial({ map: texture });
-  const detailSwitches = [addDetail(terrainMat, detail, 0.35, 0.45, 70)];
+  const layers = createLayers(o.radius);
+  addDetail(terrainMat, detail, 0.35, 0.45, 70, false, layers);
   const terrain = new THREE.Mesh(terrainGeo, terrainMat);
   terrain.receiveShadow = true;
   terrain.name = 'terrain';
   group.add(terrain);
+  // Unterseite der Insel: sicher erfunden, aber Rahmen der Darstellung und deshalb in beiden Ansichten da
+  group.add(new THREE.Mesh(buildRim(hf, o.radius, seed), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
 
   const mat = (opts: THREE.MeshLambertMaterialParameters = {}) =>
     new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, ...opts });
@@ -133,18 +142,16 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   };
   // Ebenen (A-01): geschätzte Teile merken (Ansicht "Echt" färbt sie), Fantasie-Materialien merken
   const estMats: THREE.MeshLambertMaterial[] = [];
-  // Texturen gelten als Fantasie (A-01): in Ansicht "Echt" werden sie abgenommen
-  const texMats: { m: THREE.MeshLambertMaterial; tex: THREE.Texture }[] = [];
   const facadeTex = facadeTextures();
   const tiles = roofTexture();
-  const add = (g: THREE.BufferGeometry | null, est: boolean, tex?: THREE.Texture) => {
+  const add = (g: THREE.BufferGeometry | null, est: boolean, tex?: THREE.Texture, glass?: [number, number, number, number]) => {
     if (!g) return;
     const m = mat(tex ? { map: tex } : {});
     if (est) estMats.push(m);
-    if (tex) texMats.push({ m, tex });
+    if (tex) layeredMap(m, layers, glass); // Texturen gelten als Fantasie (A-01)
     solid(g, m);
   };
-  b.walls.forEach((w, i) => { add(w.known, false, facadeTex[i]); add(w.est, true, facadeTex[i]); });
+  b.walls.forEach((w, i) => { add(w.known, false, facadeTex[i], FACADE_GLASS[i]); add(w.est, true, facadeTex[i], FACADE_GLASS[i]); });
   add(b.plainWalls.known, false);
   add(b.plainWalls.est, true);
   add(b.plinths.known, false);
@@ -158,14 +165,17 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   const lines = buildLines(osm.lines, hf, o.radius);
   if (lines.geometry) {
     const roadMat = mat({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-    detailSwitches.push(addDetail(roadMat, detail, 0.6, 0.55, 50));
+    addDetail(roadMat, detail, 0.6, 0.55, 50, false, layers);
     const roads = new THREE.Mesh(lines.geometry, roadMat);
     roads.receiveShadow = true;
     group.add(roads);
   }
   const water = buildWater(waters);
-  if (water)
-    group.add(new THREE.Mesh(water, new THREE.MeshLambertMaterial({ color: '#3f74a3', transparent: true, opacity: 0.88, side: THREE.DoubleSide })));
+  if (water) {
+    const waterMat = new THREE.MeshLambertMaterial({ color: '#3f74a3', transparent: true, opacity: 0.88, side: THREE.DoubleSide });
+    addDetail(waterMat, detail, 0.05, 0, 1, false, layers); // Stärke 0: nur der Inselrand
+    group.add(new THREE.Mesh(water, waterMat));
+  }
   const barriers = buildBarriers(osm.lines, hf, o.radius);
   if (barriers) solid(barriers, mat());
   await nextFrame();
@@ -198,8 +208,7 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   const ESTIMATE_TINT = new THREE.Color('#ff8a3d');
   const setMode = (mode: ViewMode) => {
     const fantasy = mode === 'fantasy';
-    for (const { m, tex } of texMats) { m.map = fantasy ? tex : null; m.needsUpdate = true; }
-    for (const d of detailSwitches) d.value = fantasy ? 1 : 0;
+    layers.real.value = fantasy ? 0 : 1;
     fantasyGroup.visible = fantasy;
     // Leuchtendes Orange über Eigenleuchten, damit es auch auf dunklen Flächen deutlich ist
     estMats.forEach((m, i) => {
@@ -220,7 +229,10 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
     trunks: trees.filter((t) => !t.bush).map((t) => ({ x: t.x, z: t.z, r: 0.2 * (t.h / 12) + 0.3 })),
     fantasyPosts,
     groundCanvas: tex.canvas,
+    radius: o.radius,
     setMode,
+    setNight: (k: number) => { layers.night.value = k; cl.bulbMat.emissiveIntensity = k * 1.6; },
+    labelAt: createLabels(osm),
     update: (x: number, z: number) => grass.update(x, z, o.radius),
     half,
     stats: {

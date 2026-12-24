@@ -54,11 +54,10 @@ statt APK. Die Designentscheidungen (D-xx) werden sinngemäß aufs Web
 - A4 Bäume: in Wald-/Gehölzflächen zufällig, aber reproduzierbar verteilt
   (fester Zufallsstartwert aus der Position); Laub-/Nadelbaum aus `leaf_type`.
 - A5 Kollision mit Gebäuden und Baumstämmen (seit 2026-11-10 auf Wunsch); Büsche, Hecken, Zäune bleiben durchlässig.
-- A6 Steuerung: Desktop WASD/Pfeiltasten + Maus (Pointer-Lock), Umschalt =
-  rennen; Mobil: virtueller Joystick links, Wischen zum Umsehen.
-- A7 Sprache Deutsch/Englisch nach Browsersprache (D-06), Darstellung
-  Hell/Dunkel/System für die Bedienoberfläche (D-07); die 3D-Szene selbst
-  bleibt bei Tageslicht.
+- A6 Steuerung (seit 2026-12-24, siehe A-03/A-04): Leitstern ziehen, Wischen zum Umsehen; Desktop zusätzlich
+  WASD/Pfeiltasten + Maus (Pointer-Lock), Umschalt = rennen. Vorher: Joystick links.
+- A7 Sprache Deutsch/Englisch nach Browsersprache (D-06). Die Bedienoberfläche ist immer dunkel
+  (OneAppAhead O-06); die Auswahl Hell/Dunkel ist entfallen. Die Szene folgt der Uhrzeit, auch nachts.
 - A8 Auslieferung über GitHub Pages (Quelle „GitHub Actions“ muss einmalig in
   den Repo-Einstellungen aktiviert werden).
 
@@ -91,6 +90,13 @@ Herkunft je Element: Daten / Schätzung / Fantasie.
 - [ ] Geräusche (auf später verschoben, Nutzerwunsch 2026-11-10)
 - [x] Umschalter „Echt“ (nur Daten, Schätzungen orange) ↔ „Fantasie“ (mit Fenstern, Bodenstruktur)
 
+### Umbau aufs OneAppAhead-Design (2026-12-24)
+- [x] Insel im All, Landen per Leitstern, Flug, Gehen; Vorhang, Sonnenbogen, Größe auf Bögen, Nacht mit Licht
+- [x] Gezeichnet wird nur bei Änderungen (Akku); Schatten nur bei Ortswechsel neu
+- Geprüft im Headless-Browser mit echten Höhen und Luftbildern, aber nachgebildeten OSM-Objekten
+  (Overpass überlastet, OpenFreeMap dort gesperrt); **nicht** auf einem echten Handy
+- Stand davor: Commit `eddb98c`
+
 ### Phase 2 – Mehr Nähe zur Wirklichkeit (offen)
 - [ ] Dachformen für beliebige Grundrisse, Dachform schätzen, wenn OSM nichts angibt
 - [ ] Genaueres Gelände (z. B. offene DGM1-Daten der Bundesländer, wo per CORS abrufbar – zu prüfen)
@@ -100,5 +106,5 @@ Herkunft je Element: Daten / Schätzung / Fantasie.
 
 ### Phase 3 – Komfort (offen)
 - [ ] Zwischenspeichern erzeugter Welten (IndexedDB)
-- [ ] Flug-/Überblicksmodus, Minikarte
-- [ ] Tageszeit / Sonnenstand
+- [x] Überblick (Insel), Minikarte
+- [x] Tageszeit / Sonnenstand

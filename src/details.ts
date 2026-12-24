@@ -36,33 +36,6 @@ export function sunDirection(azimuthDeg: number, elevationDeg: number): THREE.Ve
   return new THREE.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e));
 }
 
-/** Einfacher Himmel: Verlauf Horizont -> Zenit, Sonnenscheibe mit Hof. */
-export function createSky(radius: number, sunDir: THREE.Vector3, elevation: number) {
-  const low = Math.max(0, Math.min(1, elevation / 25)); // 0 = tief, 1 = hoch
-  const horizon = new THREE.Color().lerpColors(new THREE.Color('#f2c79a'), new THREE.Color('#d3e3ef'), low);
-  const zenith = new THREE.Color().lerpColors(new THREE.Color('#3d5a8a'), new THREE.Color('#5d8fd0'), low);
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    uniforms: { sunDir: { value: sunDir.clone() }, horizon: { value: horizon }, zenith: { value: zenith } },
-    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform vec3 sunDir; uniform vec3 horizon; uniform vec3 zenith; varying vec3 vDir;
-      void main(){
-        float h = clamp(vDir.y, 0.0, 1.0);
-        vec3 c = mix(horizon, zenith, pow(h, 0.55));
-        float s = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
-        c += vec3(1.0, 0.9, 0.7) * (pow(s, 2500.0) * 4.0 + pow(s, 40.0) * 0.35 + pow(s, 6.0) * 0.12);
-        if (vDir.y < 0.0) c = horizon * 0.92;
-        gl_FragColor = vec4(c, 1.0);
-      }`,
-  });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 16), mat);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = -1;
-  return { mesh, horizon };
-}
-
 // ---------------------------------------------------------------- Straßen-Nachbarschaft
 
 class SegIndex {
@@ -336,7 +309,12 @@ export function buildCarsAndLamps(
     new THREE.BoxGeometry(0.3, 0.12, 0.55).translate(0, 5.88, 1.3),
   ])!;
   group.add(instanced(lamp, lamps, lamps.map(() => new THREE.Color('#5c6166'))));
-  return { group, posts, cars: cars.length, lamps: lamps.length };
+  // Leuchtfläche unter der Leuchte; nachts hell (setNight)
+  const bulbMat = new THREE.MeshLambertMaterial({ color: '#d8d5c8', emissive: '#ffc873', emissiveIntensity: 0 });
+  const bulbs = instanced(new THREE.BoxGeometry(0.24, 0.05, 0.48).translate(0, 5.81, 1.3), lamps, lamps.map(() => new THREE.Color('#ffffff')), bulbMat);
+  bulbs.castShadow = false;
+  group.add(bulbs);
+  return { group, bulbMat, posts, cars: cars.length, lamps: lamps.length };
 }
 
 // ---------------------------------------------------------------- Vorgärten (Fantasie)

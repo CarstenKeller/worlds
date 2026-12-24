@@ -539,6 +539,36 @@ export function paintGround(ctx: CanvasRenderingContext2D, size: number, half: n
   }
 }
 
+// ---------------------------------------------------------------- Inselrand
+
+/** Rand und Unterseite der schwebenden Insel: Grasnarbe, Erde, nach unten zulaufender Fels. */
+export function buildRim(hf: HeightField, radius: number, seed: number): THREE.BufferGeometry {
+  const n = 128, mb = new MeshBuilder(), rand = rng(seed ^ 0x71a5);
+  const edge = Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2, x = Math.cos(a) * radius, z = Math.sin(a) * radius;
+    return V(x, hf.height(x, z), z);
+  });
+  const low = Math.min(...edge.map((p) => p.y));
+  // je Ring: Anteil des Radius, Tiefe unter dem tiefsten Randpunkt (Anteil des Radius), Farbe
+  const steps: [number, number, string][] = [[0.995, 0.035, '#7a5a3a'], [0.93, 0.1, '#6b4f38'], [0.76, 0.19, '#5d4a3c'], [0.48, 0.28, '#50443e'], [0.18, 0.36, '#463d3c']];
+  let prev = edge;
+  const col = new THREE.Color();
+  for (const [f, depth, c] of steps) {
+    const ring = edge.map((p) => {
+      const k = f * (1 + (rand() - 0.5) * 0.06);
+      return V(p.x * k, low - radius * depth * (0.8 + rand() * 0.4), p.z * k);
+    });
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      mb.quad(prev[i], prev[j], ring[j], ring[i], col.set(c).multiplyScalar(0.85 + rand() * 0.3));
+    }
+    prev = ring;
+  }
+  const tip = V(0, low - radius * 0.42, 0);
+  for (let i = 0; i < n; i++) mb.tri(prev[i], prev[(i + 1) % n], tip, col.set('#3d3638'));
+  return mb.build();
+}
+
 // ---------------------------------------------------------------- Bäume
 
 export interface RoadSeg { a: Pt; b: Pt; half: number; /** highway/railway/waterway-Wert */ kind?: string }
