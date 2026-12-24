@@ -29,6 +29,7 @@ export interface OsmData {
   areas: AreaFeature[]; // Wald, Wasser, Wiese, …
   lines: LineFeature[]; // Straßen, Wege, Bahn, Bäche, Hecken, Zäune, Baumreihen
   points: PointFeature[]; // Einzelbäume
+  names?: LineFeature[]; // Straßennamen, wenn sie getrennt von den Straßen kommen (Vektorkacheln)
 }
 
 /** Rechteck (Grad) um die Mitte; Overpass filtert damit deutlich schneller als mit around. */

@@ -73,6 +73,38 @@ class SegIndex {
   }
 }
 
+/** Blockiert ein Weg diese Stelle? (Gewässer zählen nicht) */
+const onRoad = (idx: SegIndex, x: number, z: number, margin: (s: RoadSeg) => number) => idx.nearest(x, z, (s) => s.kind !== 'water' && segDist(s, x, z) < s.half + margin(s), 1) !== null;
+function segDist(s: RoadSeg, x: number, z: number) {
+  const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1], t = Math.max(0, Math.min(1, ((x - s.a[0]) * dx + (z - s.a[1]) * dz) / (dx * dx + dz * dz || 1)));
+  return Math.hypot(s.a[0] + dx * t - x, s.a[1] + dz * t - z);
+}
+
+/** Merkt sich Abgestelltes, damit nichts ineinandersteht. */
+class Spots {
+  private map = new Map<number, { x: number; z: number; yaw: number }[]>();
+  /** Autos (4,3 × 1,8 m): nebeneinander dürfen sie dicht stehen, hintereinander und im Winkel nicht. */
+  carFree(x: number, z: number, yaw: number) {
+    return this.each(x, z, (o) => {
+      const dx = x - o.x, dz = z - o.z, f = Math.abs(dx * Math.sin(o.yaw) + dz * Math.cos(o.yaw)), s = Math.abs(dx * Math.cos(o.yaw) - dz * Math.sin(o.yaw));
+      return Math.abs(Math.sin(yaw - o.yaw)) < 0.3 ? f > 4.7 || s > 2.3 : Math.hypot(dx, dz) > 5;
+    });
+  }
+  free(x: number, z: number, d: number) {
+    return this.each(x, z, (o) => Math.hypot(x - o.x, z - o.z) > d);
+  }
+  add(x: number, z: number, yaw = 0) {
+    const k = cellKey(Math.floor(x / 15), Math.floor(z / 15)), l = this.map.get(k);
+    if (l) l.push({ x, z, yaw }); else this.map.set(k, [{ x, z, yaw }]);
+  }
+  private each(x: number, z: number, ok: (o: { x: number; z: number; yaw: number }) => boolean) {
+    for (let u = -1; u <= 1; u++)
+      for (let v = -1; v <= 1; v++)
+        if (!(this.map.get(cellKey(Math.floor(x / 15) + u, Math.floor(z / 15) + v)) ?? []).every(ok)) return false;
+    return true;
+  }
+}
+
 const ACCESS = /^(residential|living_street|service|unclassified|tertiary|secondary|primary|pedestrian|footway|path|track|cycleway|steps)$/;
 
 // ---------------------------------------------------------------- Türen und Mülltonnen
@@ -194,7 +226,7 @@ function instanced(geo: THREE.BufferGeometry, mats: THREE.Matrix4[], cols: THREE
 const CAR_COLORS = ['#e9e9e6', '#e9e9e6', '#1c1c1e', '#1c1c1e', '#6e7175', '#a8abb0', '#a8abb0', '#24406e', '#7a1c1c', '#3d4a3a', '#c9c2b0'];
 
 export async function buildCarsAndLamps(
-  lines: LineFeature[], areas: AreaFeature[], houses: PolyIndex, hf: HeightField, radius: number, seed: number,
+  lines: LineFeature[], areas: AreaFeature[], segs: RoadSeg[], houses: PolyIndex, waters: PolyIndex, hf: HeightField, radius: number, seed: number,
   extraCars: { x: number; z: number; yaw: number }[] = [], pace: Pace = NO_PACE,
 ) {
   const rand = rng(seed ^ 0xca5);
@@ -204,8 +236,21 @@ export async function buildCarsAndLamps(
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const inBuilding = (x: number, z: number) => houses.hit(x, z, false);
   const r2 = (radius - 3) ** 2;
-  const place = (x: number, z: number, yaw: number) => {
-    if (x * x + z * z > r2 || inBuilding(x, z)) return;
+  const idx = new SegIndex(segs), carSpots = new Spots(), lampSpots = new Spots();
+  const place = (x: number, z: number, yaw: number, own?: LineFeature) => {
+    if (x * x + z * z > r2 || !carSpots.carFree(x, z, yaw)) return;
+    const sx = Math.sin(yaw), cz = Math.cos(yaw);
+    // Bug, Mitte und Heck: nicht im Haus, nicht im Wasser, nicht auf einer anderen Straße (quer dazu mit Abstand)
+    for (const t of [-1.9, 0, 1.9]) {
+      const px = x + sx * t, pz = z + cz * t;
+      if (inBuilding(px, pz) || waters.hit(px, pz)) return;
+      if (onRoad(idx, px, pz, (s) => {
+        if (s.src === own) return -99;
+        const L = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) || 1;
+        return Math.abs(((s.b[0] - s.a[0]) * cz - (s.b[1] - s.a[1]) * sx) / L) > 0.4 ? 0.9 : own ? 0 : -0.5;
+      })) return;
+    }
+    carSpots.add(x, z, yaw);
     q.setFromAxisAngle(up, yaw);
     cars.push(m.compose(new THREE.Vector3(x, hf.height(x, z), z), q, new THREE.Vector3(1, 1, 1)).clone());
     carCols.push(new THREE.Color(CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]));
@@ -223,7 +268,7 @@ export async function buildCarsAndLamps(
     if (!st) continue;
     const parking = /^(residential|living_street|unclassified|tertiary)$/.test(hw);
     const lit = /^(residential|living_street|unclassified|tertiary|secondary|primary)$/.test(hw);
-    if (!parking && !lit) continue;
+    if ((!parking && !lit) || l.tags.bridge) continue;
     const pts = densify(l.line, 1);
     let dist = 0, nextCar = 4 + rand() * 6, nextLamp = 8 + rand() * 10, lampSide = 1;
     for (let i = 1; i < pts.length; i++) {
@@ -238,16 +283,20 @@ export async function buildCarsAndLamps(
       if (parking && dist >= nextCar && farFromEnds) {
         // Am Fahrbahnrand parken: breite Straßen auf der Fahrbahn, schmale am Rand daneben
         const off = st.width >= 5.5 ? st.width / 2 - 1.1 : st.width / 2 + 1.0;
-        for (const side of [-1, 1]) if (rand() < 0.45) place(x1 + nx * off * side, z1 + nz * off * side, yaw + (side < 0 ? Math.PI : 0));
+        for (const side of [-1, 1]) if (rand() < 0.45) place(x1 + nx * off * side, z1 + nz * off * side, yaw + (side < 0 ? Math.PI : 0), l);
         nextCar = dist + 5.5 + (rand() < 0.4 ? rand() * 12 : 0);
       }
       if (lit && dist >= nextLamp) {
         const off = st.width / 2 + 0.7;
-        const lx = x1 + nx * off * lampSide, lz = z1 + nz * off * lampSide;
-        if (lx * lx + lz * lz < r2 && !inBuilding(lx, lz)) {
-          q.setFromAxisAngle(up, Math.atan2(-nx * lampSide, -nz * lampSide)); // Arm zur Straße
+        // Am Rand der eigenen Straße, aber nie auf einer anderen; geht es hier nicht, dann gegenüber
+        for (const side of [lampSide, -lampSide]) {
+          const lx = x1 + nx * off * side, lz = z1 + nz * off * side;
+          if (lx * lx + lz * lz >= r2 || inBuilding(lx, lz) || waters.hit(lx, lz) || !lampSpots.free(lx, lz, 13) || onRoad(idx, lx, lz, () => 0.3)) continue;
+          q.setFromAxisAngle(up, Math.atan2(-nx * side, -nz * side)); // Arm zur Straße
           lamps.push(m.compose(new THREE.Vector3(lx, hf.height(lx, lz), lz), q, new THREE.Vector3(1, 1, 1)).clone());
           posts.push({ x: lx, z: lz, r: 0.35 });
+          lampSpots.add(lx, lz);
+          break;
         }
         lampSide = -lampSide;
         nextLamp = dist + 28 + rand() * 8;

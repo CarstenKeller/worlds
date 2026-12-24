@@ -39,6 +39,28 @@ export function clipRing(ring: P[], e: number): P[] {
   return pts;
 }
 
+/** Linie auf das Kachelfeld [0,e]² beschneiden: Der Rand jeder Kachel überlappt die nächste, sonst gäbe es Straßen und Autos dort doppelt. */
+export function clipLine(line: P[], e: number): P[][] {
+  const out: P[][] = [];
+  let cur: P[] = [];
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1], b = line[i], dx = b.x - a.x, dy = b.y - a.y;
+    let t0 = 0, t1 = 1;
+    for (const [p, q] of [[-dx, a.x], [dx, e - a.x], [-dy, a.y], [dy, e - a.y]]) {
+      if (p === 0) { if (q < 0) t1 = -1; continue; }
+      const r = q / p;
+      if (p < 0) t0 = Math.max(t0, r); else t1 = Math.min(t1, r);
+    }
+    if (t0 >= t1) { if (cur.length > 1) out.push(cur); cur = []; continue; }
+    const at = (t: number) => ({ x: a.x + dx * t, y: a.y + dy * t });
+    if (t0 > 0 || !cur.length) { if (cur.length > 1) out.push(cur); cur = [at(t0)]; }
+    cur.push(at(t1));
+    if (t1 < 1) { out.push(cur); cur = []; }
+  }
+  if (cur.length > 1) out.push(cur);
+  return out;
+}
+
 function transportTags(p: Record<string, unknown>): Tags | null {
   const cls = String(p.class ?? '');
   const sub = String(p.subclass ?? '');
@@ -83,7 +105,7 @@ function areaTags(layer: string, p: Record<string, unknown>): Tags | null {
 /** Eine Kachel (PBF) in lokale Geometrien umwandeln. */
 export function decodeTile(buf: ArrayBuffer | Uint8Array, x: number, y: number, z: number, frame: LocalFrame, out: OsmData) {
   const tile = new VectorTile(new PbfReader(buf instanceof Uint8Array ? buf : new Uint8Array(buf)));
-  for (const name of ['building', 'transportation', 'water', 'waterway', 'landcover', 'landuse', 'park']) {
+  for (const name of ['building', 'transportation', 'transportation_name', 'water', 'waterway', 'landcover', 'landuse', 'park']) {
     const layer = tile.layers[name];
     if (!layer) continue;
     const e = layer.extent;
@@ -93,10 +115,15 @@ export function decodeTile(buf: ArrayBuffer | Uint8Array, x: number, y: number, 
       const props = f.properties as Record<string, unknown>;
       if (f.type === 2) {
         let tags: Tags | null = null;
+        if (name === 'transportation_name') {
+          const t = transportTags(props), label = props['name:latin'] ?? props.name;
+          if (t && label) for (const line of f.loadGeometry()) (out.names ??= []).push({ tags: { ...t, name: String(label) }, line: line.map(toLocal) });
+          continue;
+        }
         if (name === 'transportation') tags = transportTags(props);
         else if (name === 'waterway' && props.brunnel !== 'tunnel') tags = { waterway: String(props.class ?? 'stream') };
         if (!tags) continue;
-        for (const line of f.loadGeometry()) if (line.length >= 2) out.lines.push({ tags, line: line.map(toLocal) } as LineFeature);
+        for (const line of f.loadGeometry().flatMap((l) => clipLine(l, e))) out.lines.push({ tags, line: line.map(toLocal) } as LineFeature);
         continue;
       }
       if (f.type !== 3) continue;
@@ -109,6 +136,7 @@ export function decodeTile(buf: ArrayBuffer | Uint8Array, x: number, y: number, 
         // des Schemas, wenn nichts bekannt ist. Daher 5 m (und < 2,5 m) als unbekannt werten -> Schätzung.
         const rh = Number(props.render_height);
         if (rh >= 2.5 && rh !== 5) tags.height = String(props.render_height);
+        if (props.colour) tags['building:colour'] = String(props.colour);
         if (props.render_min_height) tags.min_height = String(props.render_min_height);
       } else tags = areaTags(name, props);
       if (!tags) continue;

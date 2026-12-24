@@ -15,7 +15,7 @@ export class Walker {
   private posts = new Map<string, Post[]>();
 
   constructor(
-    readonly ground: (x: number, z: number) => number,
+    readonly ground: (x: number, z: number, from: number) => number,
     readonly radius: number,
     buildings: Polygon[],
     /** Runde Hindernisse: Mittelpunkt und Radius inkl. Körperbreite */
@@ -91,7 +91,7 @@ export class Walker {
       if (dz && !this.blocked(me.x, me.z + dz)) { me.z += dz; moved = true; }
     }
     // Sanft nachführen, damit Stufen im Gelände nicht ruckeln
-    me.y += (this.ground(me.x, me.z) + eye - me.y) * Math.min(1, dt * 12);
+    me.y += (this.ground(me.x, me.z, me.y - eye) + eye - me.y) * Math.min(1, dt * 12);
     return moved;
   }
 }

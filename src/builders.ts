@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { HeightField } from './terrain';
 import { AreaFeature, LineFeature, OsmData } from './osm';
+import { Deck, Surface, buildDecks, drape } from './decks';
+import { roofInset } from './roof';
 import { NO_PACE, Pace } from './pace';
 import { Near, SMALL_WORLD } from './near';
 import { PolyIndex, Polygon, Pt, Ring, cellKey, densify, parseMeters, pointInPolygon, pointInRing, rng, ringBounds, signedArea } from './util';
@@ -98,6 +100,8 @@ export function cssColor(v: string | undefined, fallback: THREE.Color): THREE.Co
 // ---------------------------------------------------------------- Gebäude
 
 const WALL_COLORS = ['#e8e0d0', '#d9cdb8', '#f0ece4', '#c9b79c', '#b5654a', '#d6c4a8', '#e3d5c0'];
+/** Putzfarben dichter Altstadt- und Gründerzeitviertel: Creme, Ocker, Hellgrau, Altrosa */
+const WALL_OLD = ['#efe6d2', '#e9d9b0', '#e4cf9a', '#e6e2d8', '#d9d6cd', '#ead7c8', '#dfe0d6', '#f1ecdf'];
 const ROOF_SLOPED = ['#8a3b2a', '#6e3326', '#4a4a4f', '#7a4a32', '#9a5440'];
 const ROOF_FLAT = ['#7d7d7d', '#6b6b6b', '#8c8a85'];
 
@@ -197,7 +201,7 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
   // Herkunft (A-01): "known" = Angabe aus den Daten, "est" = geschätzt
   const size = tileSize(radius);
   const mk = () => ({ known: new Tiles(size), est: new Tiles(size) });
-  const facadesV = [mk(), mk(), mk()]; // Wände mit Fensterraster – drei Fassadentypen (Textur)
+  const facadesV = [mk(), mk(), mk(), mk()]; // Wände mit Fensterraster – vier Fassadentypen (Textur)
   const plainB = mk(); // Wände ohne Fenster
   const plinthB = mk(); // Sockel
   const roofsB = mk(); // geneigte Dächer (Ziegeltextur)
@@ -207,6 +211,17 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
   /** Gebäude mit Fassade (Wohn-/Nutzbau) für Türen und Mülltonnen */
   const entrances: { ring: Ring; area: number; residential: boolean }[] = [];
   const up = V(0, 1, 0);
+  // Bebauungsdichte je 100-m-Feld: In dichten Altstadt- und Blockrandvierteln stehen andere Häuser als am Stadtrand
+  const cover = new Map<number, number>();
+  for (const f of list) {
+    const b = ringBounds(f.poly.outer), k = cellKey(Math.floor((b.minX + b.maxX) / 200), Math.floor((b.minZ + b.maxZ) / 200));
+    cover.set(k, (cover.get(k) ?? 0) + Math.abs(signedArea(f.poly.outer)) - f.poly.holes.reduce((s, h) => s + Math.abs(signedArea(h)), 0));
+  }
+  const dense = (x: number, z: number) => {
+    let s = 0;
+    for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) s += cover.get(cellKey(Math.floor(x / 100) + u, Math.floor(z / 100) + v)) ?? 0;
+    return s / 90000 > 0.28;
+  };
   for (let fi = 0; fi < list.length; fi++) {
     const p = pace.tick(fi / list.length);
     if (p) await p;
@@ -239,6 +254,12 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
       // Dachneigung ~40°, höchstens 45 % der Gebäudehöhe
       roofHeight = Math.min(0.42 * short, height * 0.45);
     }
+    // Verwinkelte Häuser und solche mit Innenhof: Dachflächen rundum nach innen geneigt, oben flach (Schätzung A16)
+    const areaAll = Math.abs(signedArea(outerR));
+    const kindOf = f.tags.building ?? f.tags['building:part'] ?? 'yes';
+    const old = height >= 9 && height < 32 && minHeight === 0 && dense(cx, cz) && !/^(industrial|warehouse|office|hospital|train_station|supermarket|parking|hotel)$/.test(kindOf);
+    const inset = !guess && !shape && !isRoofOnly && old && areaAll > 60 && areaAll < 6000 && rand() < 0.88 ? roofInset(outerR, holes) : null;
+    if (inset) roofHeight = Math.min(inset.d * 0.95, height * 0.3);
     const base = isRoofOnly ? gMin + Math.max(minHeight, height - 0.5) : gMin + minHeight - (minHeight > 0 ? 0 : 1.0);
     // Ohne Höhenangabe: geschätztes Dach kommt auf die Wände (2 Geschosse, kleine Bauten 1)
     const tagged = !!(f.tags.height || f.tags['building:levels']);
@@ -247,9 +268,10 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     // Fassadentyp: Wohnhäuser modern/klassisch, ~20 % Klinker; große Bauten eher modern
     const big = Math.abs(signedArea(outerR)) > 400 || height > 13;
     const vr = rand();
-    const variant = vr < 0.2 ? 2 : big || vr < 0.6 ? 0 : 1;
-    const wallCol = cssColor(f.tags['building:colour'], new THREE.Color(variant === 2 ? '#f4efe9' : WALL_COLORS[Math.floor(rand() * WALL_COLORS.length)]));
-    const sloped = roofHeight > 0 && (shape === 'gabled' || shape === 'hipped' || shape === 'pyramidal');
+    const variant = old ? (vr < 0.82 ? 3 : 0) : vr < 0.2 ? 2 : big || vr < 0.6 ? 0 : 1;
+    const floorH = variant === 3 ? 3.7 : FLOOR_HEIGHT;
+    const wallCol = cssColor(f.tags['building:colour'], new THREE.Color(variant === 2 ? '#f4efe9' : (variant === 3 ? WALL_OLD : WALL_COLORS)[Math.floor(rand() * (variant === 3 ? WALL_OLD : WALL_COLORS).length)]));
+    const sloped = !!inset || (roofHeight > 0 && (shape === 'gabled' || shape === 'hipped' || shape === 'pyramidal'));
     const sampled = !f.tags['roof:colour'] && roofColorAt ? roofColorAt(cx, cz) : null;
     const roofCol = sampled ?? cssColor(
       f.tags['roof:colour'],
@@ -262,6 +284,7 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     const kk = heightKnown ? 'known' : 'est';
     const walls = (plainB_ ? plainB : facadesV[variant])[kk].at(cx, cz);
     const plinth = plinthB[kk].at(cx, cz);
+    const cornice = plinthB[kk].at(cx, cz);
     const plinthCol = new THREE.Color(variant === 2 ? '#7a6f66' : '#8a8580').multiplyScalar(0.85 + rand() * 0.3);
     const areaM2 = Math.abs(signedArea(outerR));
     if (!plainB_ && areaM2 > 25 && f.tags['building:part'] === undefined)
@@ -278,8 +301,8 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
         // Ganze Fensterfelder je Wandstück, damit an Ecken keine halben Fenster entstehen
         const n = Math.max(1, Math.round(Math.hypot(x1 - x0, z1 - z0) / FACADE_MODULE));
         // Raster leicht strecken, damit die Wand mit einem ganzen Stockwerk endet (keine halben Fenster an der Traufe)
-        const span = (top - ground) / FLOOR_HEIGHT, k = Math.max(1, Math.round(span)) / span;
-        const vb = ((base - ground) / FLOOR_HEIGHT) * k, vt = span * k;
+        const span = (top - ground) / floorH, k = Math.max(1, Math.round(span)) / span;
+        const vb = ((base - ground) / floorH) * k, vt = span * k;
         walls.quad(V(x0, base, z0), V(x1, base, z1), V(x1, top, z1), V(x0, top, z0), wallCol, [[0, vb], [n, vb], [n, vt], [0, vt]]);
         // Sockel: 4 cm vorstehend, bis 0,45 m über dem jeweiligen Gelände
         if (!plainB_) {
@@ -288,6 +311,15 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
           if (pointInRing((x0 + x1) / 2 + ox * 5, (z0 + z1) / 2 + oz * 5, ring)) { ox = -ox; oz = -oz; }
           const t0 = hf.height(x0, z0) + 0.45, t1 = hf.height(x1, z1) + 0.45;
           plinth.quad(V(x0 + ox, base, z0 + oz), V(x1 + ox, base, z1 + oz), V(x1 + ox, t1, z1 + oz), V(x0 + ox, t0, z0 + oz), plinthCol);
+          // Kranzgesims alter Häuser: 35 cm vorstehend unter der Traufe
+          if (variant === 3) {
+            const gx = ox * 8.75, gz = oz * 8.75, y = top + 0.05, h = 0.55;
+            const p = V(x0 + gx, y, z0 + gz), q = V(x1 + gx, y, z1 + gz);
+            cornice.quad(V(p.x, y - h, p.z), V(q.x, y - h, q.z), q, p, wallCol);
+            cornice.tri(V(x0, y, z0), V(x1, y, z1), q, wallCol, up);
+            cornice.tri(V(x0, y, z0), q, p, wallCol, up);
+            cornice.quad(V(x0, y - h - 0.3, z0), V(x1, y - h - 0.3, z1), V(q.x, y - h, q.z), V(p.x, y - h, p.z), wallCol);
+          }
         }
       }
     };
@@ -300,7 +332,16 @@ export async function buildBuildings(list: AreaFeature[], hf: HeightField, radiu
     wallRing(outerR, eave);
     for (const h of holes) wallRing(h, eave);
 
-    if (sloped && roofRing.length === 4 && holes.length === 0 && shape !== 'pyramidal') {
+    if (inset) {
+      const slope = Math.hypot(inset.d, roofHeight), yt = eave + roofHeight;
+      for (const { from, to } of inset.rings)
+        for (let i = 0; i < from.length; i++) {
+          const j = (i + 1) % from.length, a = from[i], b = from[j], c = to[j], d = to[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+          const u = (p: Pt) => ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L;
+          roofs.quad(V(a[0], eave, a[1]), V(b[0], eave, b[1]), V(c[0], yt, c[1]), V(d[0], yt, d[1]), roofCol, [[0, 0], [L, 0], [u(c), slope], [u(d), slope]]);
+        }
+      flatRoof(flats, inset.rings[0].to, inset.rings.slice(1).map((q) => q.to), yt, roofCol, up);
+    } else if (sloped && roofRing.length === 4 && holes.length === 0 && shape !== 'pyramidal') {
       if (guess) flatRoof(flats, outerR, [], eave, roofCol, up); // deckt Abweichung Grundriss/Rechteck ab
       gableRoof(walls, roofs, roofRing, eave, roofHeight, shape === 'hipped', wallCol, roofCol, ground);
     } else if (sloped && holes.length === 0 && shape === 'pyramidal') {
@@ -429,35 +470,37 @@ export function roadStyle(t: Record<string, string>): LineStyle | null {
 
 /** Band entlang einer Linie, an das Gelände angeschmiegt. */
 function ribbon(tiles: Tiles, line: Pt[], hf: HeightField, width: number, lift: number, color: THREE.Color, radius: number) {
-  const pts = densify(line, Math.max(1.5, hf.step * 0.75));
+  const pts = densify(line, Math.max(6, hf.step * 1.5));
   const half = width / 2;
-  const left: THREE.Vector3[] = [], right: THREE.Vector3[] = [];
+  const left: Pt[] = [], right: Pt[] = [];
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
     let dx = b[0] - a[0], dz = b[1] - a[1];
     const L = Math.hypot(dx, dz) || 1;
     dx /= L; dz /= L;
-    const nx = -dz * half, nz = dx * half;
-    const lx = p[0] + nx, lz = p[1] + nz, rx = p[0] - nx, rz = p[1] - nz;
-    left.push(V(lx, hf.height(lx, lz) + lift, lz));
-    right.push(V(rx, hf.height(rx, rz) + lift, rz));
+    left.push([p[0] - dz * half, p[1] + dx * half]);
+    right.push([p[0] + dz * half, p[1] - dx * half]);
   }
-  const up = V(0, 1, 0);
   const r2 = (radius + 2) ** 2;
   for (let i = 0; i < pts.length - 1; i++) {
     const m = pts[i];
     if (m[0] * m[0] + m[1] * m[1] > r2) continue;
-    const a = left[i], b = left[i + 1], c = right[i + 1], d = right[i];
-    // Normale nach oben (genügt für flache Bänder, vermeidet Flackern bei Rückseiten)
-    const mb = tiles.at(m[0], m[1]);
-    mb.tri(a, d, c, color, up);
-    mb.tri(a, c, b, color, up);
+    // Zwei Dreiecke statt eines Vierecks: in engen Kurven ist es nicht konvex
+    drape([left[i], right[i], right[i + 1]], hf, lift, color, tiles.at(m[0], m[1]));
+    drape([left[i], right[i + 1], left[i + 1]], hf, lift, color, tiles.at(m[0], m[1]));
+  }
+  // Runde Enden schließen die Keile, wo Straßenstücke im Winkel aufeinandertreffen
+  if (width < 3) return;
+  for (const [x, z] of [pts[0], pts[pts.length - 1]]) {
+    if (x * x + z * z > r2) continue;
+    drape(Array.from({ length: 8 }, (_, k): Pt => [x + Math.cos((k / 4) * Math.PI) * half, z + Math.sin((k / 4) * Math.PI) * half]), hf, lift, color, tiles.at(x, z));
   }
 }
 
-export async function buildLines(lines: LineFeature[], hf: HeightField, radius: number, pace: Pace = NO_PACE) {
-  const tiles = new Tiles(tileSize(radius));
+export async function buildLines(lines: LineFeature[], decks: Deck[], hf: HeightField, surface: Surface, radius: number, pace: Pace = NO_PACE) {
+  const tiles = new Tiles(tileSize(radius)), body = new Tiles(tileSize(radius));
+  buildDecks(decks, hf, surface, tiles, body, radius);
   // Breite zuerst, damit schmale Wege bei gleichem Abstand nicht verdeckt werden (lift regelt den Rest)
   const items = lines
     .map((l) => ({ l, s: roadStyle(l.tags) }))
@@ -470,9 +513,11 @@ export async function buildLines(lines: LineFeature[], hf: HeightField, radius: 
     if (p) await p;
     ribbon(tiles, l.line, hf, s.width, s.lift, new THREE.Color(s.color), radius);
     if (l.tags.highway || l.tags.railway || l.tags.waterway)
-      for (let i = 0; i < l.line.length - 1; i++) segs.push({ a: l.line[i], b: l.line[i + 1], half: s.width / 2, kind: l.tags.highway ?? (l.tags.railway ? 'rail' : 'water') });
+      for (let i = 0; i < l.line.length - 1; i++) segs.push({ a: l.line[i], b: l.line[i + 1], half: s.width / 2, kind: l.tags.highway ?? (l.tags.railway ? 'rail' : 'water'), src: l });
   }
-  return { geometry: tiles.build(), segments: segs };
+  // Brücken und Rampen zählen als Straße (Bäume und Autos halten Abstand)
+  for (const d of decks) for (let i = 1; i < d.line.length; i++) segs.push({ a: d.line[i - 1], b: d.line[i], half: d.half, kind: 'bridge' });
+  return { geometry: tiles.build(), body: body.build(), segments: segs };
 }
 
 // ---------------------------------------------------------------- Barrieren (Hecke, Mauer, Zaun)
@@ -623,7 +668,7 @@ export function buildRim(hf: HeightField, radius: number, seed: number): THREE.B
 
 // ---------------------------------------------------------------- Bäume
 
-export interface RoadSeg { a: Pt; b: Pt; half: number; /** highway/railway/waterway-Wert */ kind?: string }
+export interface RoadSeg { a: Pt; b: Pt; half: number; /** highway/railway/waterway-Wert */ kind?: string; src?: LineFeature }
 
 class SegGrid {
   cell = 12;

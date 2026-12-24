@@ -36,7 +36,7 @@ statt APK. Die Designentscheidungen (D-xx) werden sinngemäß aufs Web
 - A9 Ohne `leaf_type` gilt Wald als Mischwald (je Baum 50 % Nadel/Laub);
   Baumhöhen geschätzt. Keine Bäume auf Wegen und in Gebäuden.
 - A10 Seen: Gelände unter Wasserflächen wird auf den Wasserspiegel abgesenkt.
-  Brücken/Tunnel: Tunnel werden weggelassen, Brücken liegen (noch) auf dem Gelände.
+  Brücken/Tunnel: Tunnel werden weggelassen, Brücken siehe A15.
 - A11 Dächer ohne Angabe (fast immer bei OpenFreeMap): kleine Wohngebäude (≤ 400 m², ≤ 16 m,
   Grundriss ≥ 80 % seines kleinsten Rechtecks) bekommen ein Satteldach (80 %) oder Walmdach (20 %),
   Neigung ~40°; ohne Höhenangabe 2 Geschosse (unter 70 m² eines) plus Dach. Dachfarbe aus dem
@@ -51,6 +51,12 @@ statt APK. Die Designentscheidungen (D-xx) werden sinngemäß aufs Web
 - A14 Vorgärten: Grundstücksgrenze 1,6 m hinter dem Fahrbahnrand (Gehweg), Einfriedung über Hausbreite + 3 m
   je Seite; Hecke 35 %, Lattenzaun 35 %, Mäuerchen 15 %, keine 15 %; Einfahrt bei 45 %, davon 55 % mit Auto.
   Gras nur, wo die Bodentextur grün ist – unter Baumkronen im Luftbild also auch dort.
+- A15 Brücken: Fahrbahnhöhe steht nicht in den Daten. Geschätzt als Verbindung der Ufer (höchstes Gelände auf den ersten
+  12 m hinter jedem Ende), davor Rampen; Platte 0,8 m, Pfeiler alle 24 m, Geländer. Hochstraßen über flachem Land
+  bleiben deshalb zu niedrig.
+- A16 Dichte Viertel (über 28 % der Fläche im Umkreis von rund 150 m bebaut): Häuser von 9 bis 32 m Höhe bekommen helle Putzfassaden
+  mit Gesimsen (Gründerzeit-Art) und rundum geneigte Dächer, auch mit Innenhof. Typisch für Mitteleuropa, nicht das echte
+  Aussehen des einzelnen Hauses.
 - A4 Bäume: in Wald-/Gehölzflächen zufällig, aber reproduzierbar verteilt
   (fester Zufallsstartwert aus der Position); Laub-/Nadelbaum aus `leaf_type`.
 - A5 Kollision mit Gebäuden und Baumstämmen (seit 2026-11-10 auf Wunsch); Büsche, Hecken, Zäune bleiben durchlässig.
@@ -101,10 +107,17 @@ Herkunft je Element: Daten / Schätzung / Fantasie.
   Autos, Türen, Zäune und Sockel nur im Umkreis von 260 m, ferne Bäume vereinfacht. Gemessen mit nachgebildeter Stadt
   (20 000 Gebäude, 2000 m): vorher nach 55 s nicht fertig, jetzt 2,8 s; bei 6-fach gedrosselter CPU 18 s
 
+- [x] Meldung des Nutzers 2026-12-24 (Wien): Autos ineinander, Laternen auf der Straße, Straßen durchs Wasser, Straßen in
+  Streifen. Ursachen: keine Prüfung gegen andere Autos/Straßen, `bridge` ungenutzt, Straßen nur an Stützpunkten aufs Gelände
+  gelegt. Jetzt an den Geländedreiecken zerschnitten; Geländegitter bis 513 statt 257 Punkte. Straßennamen auch aus
+  OpenFreeMap. Aufbau der 20 000-Gebäude-Stadt jetzt 4,1 s (6-fach gedrosselt 20 s), Insel 1,9 statt 1,0 Mio. Dreiecke.
+  Geprüft mit nachgebildeten Straßen/Häusern, nicht mit echten OpenFreeMap-Daten
+
 ### Phase 2 – Mehr Nähe zur Wirklichkeit (offen)
-- [ ] Dachformen für beliebige Grundrisse, Dachform schätzen, wenn OSM nichts angibt
+- [x] Dächer für beliebige Grundrisse schätzen (A16)
+- [ ] Echte Dachformen aus offenen 3D-Stadtmodellen (z. B. Wien LOD2) – Lizenz, Format und Abruf zu prüfen
 - [ ] Genaueres Gelände (z. B. offene DGM1-Daten der Bundesländer, wo per CORS abrufbar – zu prüfen)
-- [ ] Brücken/Tunnel (`bridge`, `layer`) statt aufs Gelände gelegter Wege
+- [x] Brücken mit Deck, begehbar (A15); offen: Tunnel, Kreuzungen in mehreren Ebenen (`layer`)
 - [ ] Felder/Wiesen mit Gras-Bewuchs, Laternen, Bänke, Zäune mit Pfosten
 - [ ] Karten-Auswahl per Klick auf 2D-Karte
 

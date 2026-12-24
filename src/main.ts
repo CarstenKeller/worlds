@@ -323,7 +323,7 @@ const goTo = (p: Place) => load({ ...params, lat: p.lat, lon: p.lon, name: p.nam
 function mark(x: number, z: number) {
   const s = stage!, [a, b] = s.walker!.free(x, z);
   target = { x: a, z: b, name: nameAt(a, b) };
-  s.ring.position.set(a, s.world!.heightField.height(a, b) + 0.5, b);
+  s.ring.position.set(a, s.world!.surface(a, b) + 0.5, b);
 }
 function land() {
   if (!stage?.world || flight || !target) return;
@@ -331,7 +331,7 @@ function land() {
   seen.land = true;
   me.x = target.x;
   me.z = target.z;
-  me.y = stage.world.heightField.height(me.x, me.z) + params.eye;
+  me.y = stage.world.surface(me.x, me.z) + params.eye;
   me.yaw = stage.walker!.openView(me.x, me.z, stage.orbit.yaw);
   me.pitch = 0;
   landings.push([me.x, me.z]);
@@ -492,7 +492,7 @@ function steer(dt: number) {
   setFigure(v > 3 ? 'run' : v < 0 ? 'back' : v || across ? 'walk' : 'stand');
   me.yaw += turn * dt;
   moving = !!(v || turn || across);
-  const goal = s.world!.heightField.height(me.x, me.z) + params.eye;
+  const goal = s.world!.surface(me.x, me.z, me.y - params.eye) + params.eye;
   if (!v && !across) { me.y = goal; return; }
   const went = s.walker!.walk(me, v, across, dt, params.eye);
   if (Math.hypot(me.x, me.z) > s.world!.radius - 1.2 && performance.now() > edgeT) {

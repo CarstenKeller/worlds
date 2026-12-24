@@ -10,6 +10,7 @@ import { ImagerySource, loadImage, pool, tileUrl } from './sources';
 import {
   buildBarriers, buildBuildings, buildLines, buildRim, buildTrees, buildWater, carveWater, paintGround, placeTrees,
 } from './builders';
+import { Surface, planDecks } from './decks';
 import { Near } from './near';
 import { createPace } from './pace';
 import { PolyIndex, Polygon, cellKey, pointInPolygon, ringBounds, seedFrom } from './util';
@@ -43,6 +44,8 @@ export interface WorldStats {
 export interface World {
   group: THREE.Group;
   heightField: HeightField;
+  /** Begehbare Höhe samt Brücken; from = Höhe der Füße (darunter bleibt man unter der Brücke) */
+  surface(x: number, z: number, from?: number): number;
   footprints: Polygon[];
   /** Baumstämme für die Kollision */
   trunks: { x: number; z: number; r: number }[];
@@ -94,6 +97,7 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   const osm = osmRes.data;
   const osmError = osmRes.error;
   const hf = buildHeightField(frame, half, elev.sample);
+  const raw = new HeightField(hf.n, hf.half, hf.h.slice());
   // Gelände unter Seen ebnen, bevor Mesh und alles Andere darauf aufbauen
   const waters = carveWater(osm.areas, hf);
   // Bodenfarben aus OSM unter die Kacheln legen (füllt Lücken fehlender Kacheln)
@@ -110,7 +114,8 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
 
   await nextFrame();
   const group = new THREE.Group();
-  const terrainGeo = hf.buildMesh(o.radius);
+  const { decks, rest } = planDecks(osm.lines, raw, hf);
+  const surface = new Surface(hf, decks);
   const texture = new THREE.CanvasTexture(tex.canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
@@ -119,11 +124,13 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   const detail = detailTexture();
   const terrainMat = new THREE.MeshLambertMaterial({ map: texture });
   const layers = createLayers(o.radius);
-  addDetail(terrainMat, detail, 0.35, 0.45, 70, false, layers);
-  const terrain = new THREE.Mesh(terrainGeo, terrainMat);
-  terrain.receiveShadow = true;
-  terrain.name = 'terrain';
-  group.add(terrain);
+  addDetail(terrainMat, detail, 0.35, 0.45, 70, false, layers, 0.13);
+  for (const g of hf.buildTiles(o.radius, o.radius > 400 ? 5 : 1)) {
+    const terrain = new THREE.Mesh(g, terrainMat);
+    terrain.receiveShadow = true;
+    terrain.name = 'terrain';
+    group.add(terrain);
+  }
   // Unterseite der Insel: sicher erfunden, aber Rahmen der Darstellung und deshalb in beiden Ansichten da
   group.add(new THREE.Mesh(buildRim(hf, o.radius, seed), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
 
@@ -178,7 +185,8 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   add(b.flatRoofs.est, true);
   await pace.stage(0.4, 0.5);
 
-  const lines = await buildLines(osm.lines, hf, o.radius, pace);
+  const lines = await buildLines(rest, decks, hf, surface, o.radius, pace);
+  add(lines.body, true); // Brückenkörper: Höhe und Form geschätzt
   if (lines.geometry.length) {
     const roadMat = mat({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     addDetail(roadMat, detail, 0.6, 0.55, 50, false, layers);
@@ -219,7 +227,7 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   const fantasyGroup = new THREE.Group();
   fantasyGroup.name = 'fantasy';
   await pace.stage(0.85, 1);
-  const cl = await buildCarsAndLamps(osm.lines, osm.areas, houses, hf, o.radius, seed, dd.drivewayCars, pace);
+  const cl = await buildCarsAndLamps(rest, osm.areas, lines.segments, houses, new PolyIndex(waters.map((w) => w.f.poly)), hf, o.radius, seed, dd.drivewayCars, pace);
   fantasyGroup.add(cl.group, dd.bins, dd.yard);
   // Gras nahe der Kamera auf grünen Flächen (Luftbild bzw. Bodenfarbe)
   const grass = new Grass(tex.canvas, half, hf, lines.segments, houses, grassTexture());
@@ -249,6 +257,7 @@ export async function createWorld(o: WorldOptions, progress: Progress, signal?: 
   return {
     group,
     heightField: hf,
+    surface: (x: number, z: number, from?: number) => surface.height(x, z, from),
     footprints,
     // Stammradius wie in buildTrees (0,2 m × Höhe/12) plus ~0,3 m Körperbreite; Büsche bleiben begehbar
     trunks: trees.filter((t) => !t.bush).map((t) => ({ x: t.x, z: t.z, r: 0.2 * (t.h / 12) + 0.3 })),

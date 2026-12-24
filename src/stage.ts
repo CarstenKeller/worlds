@@ -89,7 +89,7 @@ export class Stage {
     this.shadowKey = '';
     if (!world) return;
     this.scene.add(world.group);
-    this.walker = new Walker((x, z) => world.heightField.height(x, z), world.radius, world.footprints, [...world.trunks, ...world.fantasyPosts]);
+    this.walker = new Walker((x, z, from) => world.surface(x, z, from), world.radius, world.footprints, [...world.trunks, ...world.fantasyPosts]);
     this.realPosts = false;
     world.setNight(this.sky.night);
     this.ring.scale.setScalar(world.radius * 0.035);
@@ -127,7 +127,7 @@ export class Stage {
     const kx = 1 - (1 - k) ** 2.2, ky = 1 - (1 - k) ** 1.7;
     cam.position.set(mix(o.p.x, me.x, kx), mix(o.p.y, me.y, ky), mix(o.p.z, me.z, kx));
     const inside = Math.hypot(cam.position.x, cam.position.z) < r + 5;
-    const ground = inside ? world.heightField.height(cam.position.x, cam.position.z) : world.stats.minHeight;
+    const ground = inside ? world.surface(cam.position.x, cam.position.z, cam.position.y) : world.stats.minHeight;
     if (w > 0 && w < 1) cam.position.y = Math.max(cam.position.y, ground + 1.5);
     cam.quaternion.copy(this.q1).slerp(this.q2, k);
     cam.fov = mix(42, this.W < this.H ? 74 : this.side ? 66 : 62, k);

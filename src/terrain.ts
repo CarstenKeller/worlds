@@ -32,6 +32,28 @@ export class HeightField {
     return d + (c - d) * (1 - fx) + (b - d) * (1 - fz);
   }
 
+  /** Mesh in k × k Feldern mit gemeinsamen Eckpunkten, damit nur gezeichnet wird, was im Blick liegt. */
+  buildTiles(radius: number, k: number): THREE.BufferGeometry[] {
+    const whole = this.buildMesh(radius);
+    if (k <= 1) return [whole];
+    const idx = whole.index!.array, parts: number[][] = Array.from({ length: k * k }, () => []);
+    for (let q = 0; q < idx.length; q += 3) {
+      const v = idx[q], i = v % this.n, j = Math.floor(v / this.n), f = (u: number) => Math.min(k - 1, Math.floor((u / this.n) * k));
+      parts[f(j) * k + f(i)].push(idx[q], idx[q + 1], idx[q + 2]);
+    }
+    const size = (2 * this.half) / k;
+    let lo = Infinity, hi = -Infinity;
+    for (const h of this.h) { if (h < lo) lo = h; if (h > hi) hi = h; }
+    return parts.map((p, q) => {
+      const g = new THREE.BufferGeometry();
+      for (const a of ['position', 'normal', 'uv']) g.setAttribute(a, whole.getAttribute(a));
+      g.setIndex(p);
+      const c = new THREE.Vector3(((q % k) + 0.5) * size - this.half, (lo + hi) / 2, (Math.floor(q / k) + 0.5) * size - this.half);
+      g.boundingSphere = new THREE.Sphere(c, Math.hypot(size * 0.75, (hi - lo) / 2));
+      return g;
+    }).filter((g) => g.index!.count > 0);
+  }
+
   /** Mesh als Kreisscheibe mit Radius radius; uv über das gesamte Quadrat. */
   buildMesh(radius: number): THREE.BufferGeometry {
     const n = this.n;
@@ -132,8 +154,8 @@ export function buildHeightField(
   half: number,
   sample: (lat: number, lon: number) => number,
 ): HeightField {
-  // Gitterweite ≥ 2 m, höchstens 257 Punkte je Achse
-  const n = Math.min(257, Math.max(33, Math.ceil((2 * half) / 2) + 1));
+  // Gitterweite ≥ 2 m, höchstens 513 Punkte je Achse (2000 m Radius: 8 m; gröber werden Ufer und Gräben zu breit)
+  const n = Math.min(513, Math.max(33, Math.ceil((2 * half) / 2) + 1));
   const h = new Float32Array(n * n);
   const step = (2 * half) / (n - 1);
   for (let j = 0; j < n; j++)

@@ -11,7 +11,7 @@ const CELL = 50;
 export function createLabels(osm: OsmData): (x: number, z: number) => { name?: string; kind: PlaceKind } {
   type Seg = { ax: number; az: number; bx: number; bz: number; half: number; name?: string; kind: PlaceKind };
   const grid = new Map<string, Seg[]>();
-  for (const l of osm.lines) {
+  for (const l of osm.names ? [...osm.names, ...osm.lines] : osm.lines) {
     const st = roadStyle(l.tags);
     if (!st || !(l.tags.highway || l.tags.railway || l.tags.waterway)) continue;
     const kind: PlaceKind = l.tags.railway && !l.tags.highway ? 'rail' : l.tags.waterway ? 'water' : /^(track|path|footway|bridleway|cycleway|steps)$/.test(l.tags.highway) ? 'path' : 'street';
